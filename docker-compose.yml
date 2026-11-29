@@ -5,17 +5,28 @@ services:
     restart: always
     ports:
       - "5000:5000"
+    env_file:
+      - path: .env
+        required: false
     environment:
       - PORT=5000
       - HOST=0.0.0.0
       - DOCKER=1
-      # Notificações no Telegram (Opcional - preencha se quiser alertas no celular)
-      - TELEGRAM_ALERT_ENABLED=false
-      - TELEGRAM_BOT_TOKEN=
-      - TELEGRAM_CHAT_ID=
-      # Caso queira passar cookies via env em vez de arquivo montado:
-      # - SESSION_COOKIES_JSON={"kmlicn": "...", "kmlicin": "..."}
+      - DATA_DIR=/app/data
+      - AUTH_ENABLED=true
+      # Mude para false somente quando quiser despachar propostas reais no 99Freelas
+      - PROPOSAL_DRY_RUN=${PROPOSAL_DRY_RUN:-true}
+      # Defina no .env ou aqui antes de subir em produção:
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      # Notificações no Telegram (Opcional)
+      - TELEGRAM_ALERT_ENABLED=${TELEGRAM_ALERT_ENABLED:-false}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      # Bootstrap inicial de cookies (opcional: depois de subir, pode renovar direto pelo Painel Web)
+      - SESSION_COOKIES_JSON=${SESSION_COOKIES_JSON:-}
     volumes:
-      - ./session_cookies.json:/app/session_cookies.json
-      - ./logs:/app/logs
       - ./data:/app/data
+      - ./logs:/app/logs

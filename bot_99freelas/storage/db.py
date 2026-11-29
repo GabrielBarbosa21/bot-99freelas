@@ -1,17 +1,20 @@
 """Gerenciamento de armazenamento local estruturado para histórico e limites de conexão."""
 
+import os
 import json
+import shutil
 import threading
 from datetime import datetime, date
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 from bot_99freelas.config import BASE_DIR, settings
 
-STORAGE_FILE = BASE_DIR / "bot_data.json"
+LEGACY_STORAGE_FILE = BASE_DIR / "bot_data.json"
+STORAGE_FILE = settings.get_data_dir() / "bot_data.json"
 
 
 class Database:
-    """Controlador de persistência local para projetos vistos e cotas diárias."""
+    """Controlador de persistência local atômica para projetos vistos e cotas diárias."""
 
     def __init__(self, file_path: Optional[Path] = None, db_path: Optional[Path] = None):
         target_path = file_path or db_path or STORAGE_FILE
@@ -22,7 +25,19 @@ class Database:
             "proposals": [],
             "daily_connections": {},
         }
+        self._migrate_legacy_if_needed(is_default=(file_path is None and db_path is None))
         self._load()
+
+    def _migrate_legacy_if_needed(self, is_default: bool) -> None:
+        """Migra automaticamente bot_data.json legado da raiz para data/bot_data.json (Card 7.3)."""
+        if not is_default:
+            return
+        try:
+            if not self.file_path.exists() and LEGACY_STORAGE_FILE.exists() and self.file_path.resolve() != LEGACY_STORAGE_FILE.resolve():
+                self.file_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(LEGACY_STORAGE_FILE, self.file_path)
+        except Exception:
+            pass
 
     def _load(self) -> None:
         if self.file_path.exists():
@@ -33,11 +48,19 @@ class Database:
                 pass
 
     def _save(self) -> None:
+        """Salva o banco de forma atômica (.tmp + os.replace) para evitar corrupção em quedas."""
         with self._lock:
             try:
                 self.file_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(self.file_path, "w", encoding="utf-8") as f:
+                tmp_path = self.file_path.with_suffix(self.file_path.suffix + ".tmp")
+                with open(tmp_path, "w", encoding="utf-8") as f:
                     json.dump(self._data, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except Exception:
+                        pass
+                os.replace(tmp_path, self.file_path)
             except Exception:
                 pass
 
@@ -138,8 +161,9 @@ class Database:
         prop_id: int,
         edited_text: Optional[str] = None,
         price: Optional[float] = None,
+        dispatch: bool = True,
     ) -> Tuple[bool, str]:
-        """Aprova e despacha a proposta pendente, respeitando os limites diários."""
+        """Aprova e despacha a proposta pendente, respeitando os limites diários (Card 6.2 & Card 7.4)."""
         if not self.can_send_proposal_today():
             return False, f"Limite diário de {settings.MAX_CONNECTIONS_PER_DAY} conexões atingido."
 
@@ -156,21 +180,63 @@ class Database:
         if target.get("status") != "pending_approval":
             return False, f"Proposta #{prop_id} não está pendente de aprovação (status atual: {target.get('status')})."
 
-        if edited_text:
-            target["proposal_text"] = edited_text.strip()
-        if price is not None and price > 0:
-            target["price"] = float(price)
+        final_text = edited_text.strip() if edited_text else target.get("proposal_text", "")
+        final_price = float(price) if (price is not None and price > 0) else float(target.get("price", 0.0))
+        final_days = int(target.get("delivery_days", 2))
 
+        proj_id = str(target.get("project_id", ""))
+        proj_info = self._data.get("projects", {}).get(proj_id, {})
+
+        simulated = settings.PROPOSAL_DRY_RUN
+        submission_msg = "Aprovada localmente."
+
+        if dispatch:
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.proposals.generator import GeneratedProposal
+            from bot_99freelas.crawler.submitter import proposal_submitter
+
+            proj_obj = Project(
+                id=proj_id or f"prop-{prop_id}",
+                url=proj_info.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
+                title=proj_info.get("title") or "Projeto 99Freelas",
+                description=proj_info.get("reasons") or "",
+                category="Desenvolvimento",
+                budget_min=proj_info.get("budget_min"),
+                budget_max=proj_info.get("budget_max"),
+                proposals_count=int(proj_info.get("proposals_count", 0)),
+                client=ClientProfile(name=proj_info.get("client_name") or "Cliente"),
+            )
+            prop_obj = GeneratedProposal(
+                text=final_text,
+                price=final_price,
+                delivery_days=final_days,
+                summary_hook="Aprovação humana",
+                scope_protection_clause="Escopo aprovado",
+            )
+            sub_res = proposal_submitter.submit(proj_obj, prop_obj, increment_connection=False)
+            if not sub_res.success:
+                return False, f"Falha ao enviar proposta #{prop_id} no 99Freelas: {sub_res.message}"
+            simulated = sub_res.simulated
+            submission_msg = sub_res.message
+
+        target["proposal_text"] = final_text
+        target["price"] = final_price
         target["status"] = "sent"
+        target["simulated"] = simulated
+        target["submission_message"] = submission_msg
         target["approved_at"] = datetime.now().isoformat()
 
-        proj_id = target.get("project_id")
         if proj_id and proj_id in self._data.get("projects", {}):
             self._data["projects"][proj_id]["status"] = "proposal_sent"
 
         self.increment_today_connections()
         self._save()
-        return True, f"Proposta #{prop_id} aprovada com sucesso! Conexão debitada ({self.get_today_connections_used()}/{settings.MAX_CONNECTIONS_PER_DAY})."
+        mode_label = "[DRY-RUN]" if simulated else "[ENVIO LIVE]"
+        return (
+            True,
+            f"Proposta #{prop_id} aprovada com sucesso! {mode_label} "
+            f"Conexão debitada ({self.get_today_connections_used()}/{settings.MAX_CONNECTIONS_PER_DAY}).",
+        )
 
     def get_search_config(self) -> Dict[str, Any]:
         """Retorna as configurações ativas de busca e filtros, mesclando DB e defaults do config."""

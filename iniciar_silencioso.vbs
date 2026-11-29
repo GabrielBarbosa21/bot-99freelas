@@ -3,11 +3,21 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 strPath = fso.GetParentFolderName(WScript.ScriptFullName)
 WshShell.CurrentDirectory = strPath
 
-' Localiza o interpretador pythonw para execução 100% oculta sem janela de console
-pythonPath = "C:\Users\Gabriel\AppData\Local\Programs\Python\Python313\pythonw.exe"
-If Not fso.FileExists(pythonPath) Then
-    pythonPath = "pythonw.exe"
-End If
+' Detecta automaticamente o pythonw.exe com dependencias instaladas (Python 3.13 / venv / PATH)
+localAppData = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+candidates = Array( _
+    localAppData & "\Programs\Python\Python313\pythonw.exe", _
+    strPath & "\.venv\Scripts\pythonw.exe", _
+    "pythonw.exe" _
+)
 
-' Executa com estilo de janela 0 (oculto) e sem bloqueio
-WshShell.Run """" & pythonPath & """ -m bot_99freelas dashboard", 0, False
+pythonPath = "pythonw.exe"
+For Each cand In candidates
+    If cand = "pythonw.exe" Or fso.FileExists(cand) Then
+        pythonPath = cand
+        Exit For
+    End If
+Next
+
+' Executa o Supervisor 24/7 com auto-restart, lockfile anti-duplicidade e log em logs/supervisor.log
+WshShell.Run """" & pythonPath & """ -m bot_99freelas supervisor", 0, False

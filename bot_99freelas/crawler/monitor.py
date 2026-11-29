@@ -74,6 +74,7 @@ class FreelasMonitor:
         self.pricing_calc = PricingCalculator()
         self.proposal_gen = ProposalGenerator(pricing_calc=self.pricing_calc)
         self.last_hourly_report = time.time()
+        self._last_session_alert_ts = 0.0
 
     def log(self, message: str, level: str = "info") -> None:
         """Emite mensagem de log para console, arquivo rotativo e callback web."""
@@ -244,11 +245,30 @@ class FreelasMonitor:
         cycle = 1
         while not self.stop_requested:
             try:
-                # Validação periódica de saúde da sessão (Card 5.3)
+                # Validação periódica real de saúde da sessão (Card 5.3 & Card 7.3)
                 if cycle % 5 == 1:
-                    health = session_manager.verify_session_health()
+                    health = session_manager.verify_session_health(
+                        live_check=settings.SESSION_LIVE_CHECK_ENABLED
+                    )
                     if not health["valid"]:
                         self.log(f"⚠️ Alerta de Sessão: {health['message']}", level="warning")
+                        now_alert = time.time()
+                        if now_alert - self._last_session_alert_ts >= 1800:
+                            self._last_session_alert_ts = now_alert
+                            alert_msg = (
+                                "⚠️ *ALERTA DE SESSÃO — BOT 99FREELAS*\n\n"
+                                f"{health['message']}\n\n"
+                                "👉 Acesse o Painel Web para renovar os cookies do 99Freelas."
+                            )
+                            try:
+                                await telegram_notifier.send_message(alert_msg)
+                            except Exception:
+                                pass
+                            try:
+                                from bot_99freelas.notifier.whatsapp import whatsapp_service
+                                whatsapp_service.send_message(alert_msg)
+                            except Exception:
+                                pass
 
                 self.log(f"📡 [Ciclo #{cycle}] Varrendo feed de novos projetos do 99Freelas...")
                 projects = await self.fetch_latest_projects()

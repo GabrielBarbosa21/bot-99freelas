@@ -2,12 +2,15 @@
 
 import os
 import json
+import signal
 import logging
 import webbrowser
 import threading
 from typing import Optional
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
+
+from bot_99freelas.config import settings
 
 from bot_99freelas.dashboard.service import dashboard_service
 from bot_99freelas.dashboard.kanban import kanban_manager
@@ -82,9 +85,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # Healthcheck público para Render, Docker e monitoramento de nuvem
+        # Healthcheck público para Render, Docker, UptimeRobot e monitoramento de nuvem (Card 7.2)
         if path in ("/health", "/api/health"):
-            self._send_json({"status": "healthy", "service": "bot-99freelas"})
+            health = monitor_controller.get_health()
+            http_status = 503 if health.get("status") == "degraded" else 200
+            self._send_json(health, status=http_status)
             return
 
         if path == "/login":
@@ -279,7 +284,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if cookie_dict:
                 from bot_99freelas.crawler.session import session_manager
                 session_manager.save_cookies(cookie_dict)
-                health = session_manager.verify_session_health()
+                health = session_manager.verify_session_health(
+                    live_check=settings.SESSION_LIVE_CHECK_ENABLED,
+                    force=True,
+                )
                 self._send_json({
                     "success": True,
                     "message": f"{len(cookie_dict)} cookies salvos com sucesso!",
@@ -436,6 +444,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
 
+class ResilientDashboardServer(ThreadingHTTPServer):
+    """Servidor HTTP concorrente com reutilização rápida de porta e threads daemon."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def start_web_dashboard(
     port: Optional[int] = None,
     host: Optional[str] = None,
@@ -452,20 +467,37 @@ def start_web_dashboard(
         or os.getenv("RAILWAY_ENVIRONMENT")
         or os.getenv("RENDER")
         or os.getenv("FLY_APP_NAME")
+        or os.getenv("BOT_NO_BROWSER")
     )
     should_open_browser = open_browser if open_browser is not None else (not is_cloud)
 
-    server = HTTPServer((target_host, target_port), DashboardRequestHandler)
+    server = ResilientDashboardServer((target_host, target_port), DashboardRequestHandler)
     url = f"http://{'localhost' if target_host in ('0.0.0.0', '127.0.0.1') else target_host}:{target_port}"
 
     print("\n" + "=" * 65)
     print(f" 🌐 PAINEL DE CONTROLE WEB UNIFICADO 24H: {url} (Host: {target_host})")
+    print(f" ⚙️  Modo de Envio: {'DRY-RUN (Simulação Segura)' if settings.PROPOSAL_DRY_RUN else 'LIVE (Produção Real)'}")
     print("=" * 65)
     print("👉 Acompanhe métricas, fila de aprovação humana e feed do 99Freelas!")
     print("👉 Protegido com autenticação de login e cookies criptografados.")
     print("👉 Pressione Ctrl+C para encerrar o painel.\n")
 
-    # Inicia automaticamente o monitor em segundo plano (Card 5.1)
+    for warn in settings.get_security_warnings():
+        logger.warning(f"🔐 ALERTA DE SEGURANÇA: {warn}")
+        print(f"⚠️  [SEGURANÇA] {warn}")
+
+    # Encerramento gracioso ao receber SIGTERM (Docker / Render / Supervisor)
+    def _handle_shutdown_signal(signum, _frame):
+        logger.info(f"Sinal {signum} recebido. Encerrando servidor web e monitor...")
+        monitor_controller.stop()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_shutdown_signal)
+    except Exception:
+        pass
+
+    # Inicia automaticamente o monitor em segundo plano (Card 5.1 & Card 7.2)
     if auto_start_monitor:
         monitor_controller.start()
 
@@ -476,6 +508,7 @@ def start_web_dashboard(
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n🛑 Encerrando painel web e monitor...")
+    finally:
         monitor_controller.stop()
         server.server_close()
 

@@ -1,12 +1,12 @@
-"""Módulo de submissão de propostas autenticadas no 99Freelas (Card 2.4)."""
+"""Módulo de submissão de propostas autenticadas no 99Freelas (Card 2.4 & Card 7.4)."""
 
-import json
 import logging
 import urllib.request
 import urllib.parse
-from typing import Dict, Any, Optional
+from typing import Optional
 from pydantic import BaseModel
 
+from bot_99freelas.config import settings
 from bot_99freelas.models.project import Project
 from bot_99freelas.proposals.generator import GeneratedProposal
 from bot_99freelas.crawler.session import session_manager
@@ -26,29 +26,46 @@ class SubmissionResult(BaseModel):
 class ProposalSubmitter:
     """Responsável pelo despacho seguro e autenticado da proposta no 99Freelas."""
 
-    def __init__(self, dry_run: bool = True):
-        # Por padrão dry_run=True (modo seguro) para evitar disparos acidentais
-        self.dry_run = dry_run
+    def __init__(self, dry_run: Optional[bool] = None):
+        # Se dry_run for None, respeita dinamicamente settings.PROPOSAL_DRY_RUN
+        self._dry_run_override = dry_run
         self.session = session_manager
 
-    def submit(self, project: Project, proposal: GeneratedProposal) -> SubmissionResult:
-        """Envia a proposta para o projeto especificado."""
+    @property
+    def dry_run(self) -> bool:
+        if self._dry_run_override is not None:
+            return self._dry_run_override
+        return settings.PROPOSAL_DRY_RUN
+
+    @dry_run.setter
+    def dry_run(self, value: Optional[bool]) -> None:
+        self._dry_run_override = value
+
+    def submit(
+        self,
+        project: Project,
+        proposal: GeneratedProposal,
+        increment_connection: bool = True,
+    ) -> SubmissionResult:
+        """Envia a proposta para o projeto especificado (respeitando PROPOSAL_DRY_RUN)."""
+        is_dry_run = self.dry_run
+
         # 1. Validação de conexões diárias disponíveis
         if not db.can_send_proposal_today():
             return SubmissionResult(
                 success=False,
-                simulated=self.dry_run,
+                simulated=is_dry_run,
                 message="Limite diário de conexões esgotado.",
             )
 
         # 2. Modo Simulação Segura (Dry-Run)
-        if self.dry_run:
+        if is_dry_run:
             logger.info(
                 f"[SIMULAÇÃO DRY-RUN] Proposta simulada com sucesso para '{project.title}' | "
                 f"Valor: R$ {proposal.price:.2f} | Prazo: {proposal.delivery_days}d"
             )
-            # Registra no banco local
-            db.increment_today_connections()
+            if increment_connection:
+                db.increment_today_connections()
             return SubmissionResult(
                 success=True,
                 simulated=True,
@@ -65,7 +82,7 @@ class ProposalSubmitter:
                 message="Nenhuma sessão ativa encontrada. Faça login ou adicione os cookies primeiro.",
             )
 
-        endpoint = f"https://www.99freelas.com.br/project/proposal/submit"
+        endpoint = "https://www.99freelas.com.br/project/proposal/submit"
         payload = {
             "project_id": project.id,
             "valor": proposal.price,
@@ -88,7 +105,8 @@ class ProposalSubmitter:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 status_code = resp.status
                 if status_code in (200, 201, 302):
-                    db.increment_today_connections()
+                    if increment_connection:
+                        db.increment_today_connections()
                     return SubmissionResult(
                         success=True,
                         simulated=False,
@@ -110,4 +128,4 @@ class ProposalSubmitter:
             )
 
 
-proposal_submitter = ProposalSubmitter(dry_run=True)
+proposal_submitter = ProposalSubmitter()

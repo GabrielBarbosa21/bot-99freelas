@@ -1,16 +1,20 @@
-"""Gerenciamento de sessão autenticada e cookies para o 99Freelas."""
+"""Gerenciamento de sessão autenticada, cookies persistentes e verificação real no 99Freelas (Card 2.1 & Card 7.3)."""
 
 import os
 import json
+import time
+import urllib.request
+import urllib.error
 from pathlib import Path
 from typing import Optional, Dict, Any
 from bot_99freelas.config import BASE_DIR, settings
 
-COOKIES_FILE = BASE_DIR / "session_cookies.json"
+LEGACY_COOKIES_FILE = BASE_DIR / "session_cookies.json"
+COOKIES_FILE = settings.get_data_dir() / "session_cookies.json"
 
 
 class FreelasSession:
-    """Gerencia a persistência de cookies e autenticação no 99Freelas."""
+    """Gerencia a persistência atômica de cookies e validação de sessão no 99Freelas."""
 
     DEFAULT_HEADERS = {
         "User-Agent": (
@@ -21,19 +25,60 @@ class FreelasSession:
         "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
     }
 
-    def __init__(self, cookies_path: Path = COOKIES_FILE):
-        self.cookies_path = cookies_path
+    LIVE_CHECK_URL = "https://www.99freelas.com.br/dashboard"
+
+    def __init__(self, cookies_path: Optional[Path] = None):
+        self._is_default_path = cookies_path is None
+        self.cookies_path = Path(cookies_path) if cookies_path is not None else COOKIES_FILE
+        self._live_cache: Optional[Dict[str, Any]] = None
+        self._live_cache_ts: float = 0.0
+
+    def _invalidate_cache(self) -> None:
+        self._live_cache = None
+        self._live_cache_ts = 0.0
 
     def save_cookies(self, cookies: Dict[str, str]) -> None:
-        """Salva cookies de sessão em disco de forma segura."""
+        """Salva cookies de sessão em disco de forma atômica (.tmp + os.replace)."""
         self.cookies_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.cookies_path, "w", encoding="utf-8") as f:
+        tmp_path = self.cookies_path.with_suffix(self.cookies_path.suffix + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cookies, f, indent=2)
             f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        os.replace(tmp_path, self.cookies_path)
+        self._invalidate_cache()
+
+    def _read_cookie_file(self, path: Path) -> Dict[str, str]:
+        if not path.exists():
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
     def load_cookies(self) -> Dict[str, str]:
-        """Carrega cookies existentes do arquivo ou da variável de ambiente SESSION_COOKIES_JSON."""
-        # Suporte a injeção de cookies via variável de ambiente (ideal para nuvem / Docker / Railway)
+        """Carrega cookies priorizando arquivo atualizado via painel/login, com fallback para legado e env.
+
+        Ordem de precedência (Card 7.3):
+        1. Arquivo persistente configurado (ex: data/session_cookies.json) — permite renovar cookies pelo Painel Web
+           mesmo quando SESSION_COOKIES_JSON antiga ainda estiver definida no ambiente da nuvem.
+        2. Arquivo legado na raiz (session_cookies.json), se usando caminho padrão.
+        3. Variável de ambiente SESSION_COOKIES_JSON (bootstrap inicial em Docker/Render/Railway).
+        """
+        file_cookies = self._read_cookie_file(self.cookies_path)
+        if file_cookies:
+            return file_cookies
+
+        if self._is_default_path and LEGACY_COOKIES_FILE.resolve() != self.cookies_path.resolve():
+            legacy_cookies = self._read_cookie_file(LEGACY_COOKIES_FILE)
+            if legacy_cookies:
+                return legacy_cookies
+
         env_cookies = os.getenv("SESSION_COOKIES_JSON")
         if env_cookies:
             try:
@@ -43,13 +88,7 @@ class FreelasSession:
             except Exception:
                 pass
 
-        if not self.cookies_path.exists():
-            return {}
-        try:
-            with open(self.cookies_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return {}
 
     def get_cookie_header(self) -> Optional[str]:
         """Gera string do header Cookie a partir dos cookies salvos."""
@@ -63,28 +102,121 @@ class FreelasSession:
         cookies = self.load_cookies()
         return bool(cookies)
 
-    def verify_session_health(self) -> Dict[str, Any]:
-        """Verifica a integridade e validade da sessão salva."""
+    def _check_live_session(self, cookie_header: str) -> Dict[str, Any]:
+        """Consulta o 99Freelas para validar se a sessão não foi expirada no servidor."""
+        req = urllib.request.Request(
+            self.LIVE_CHECK_URL,
+            headers={
+                **self.DEFAULT_HEADERS,
+                "Cookie": cookie_header,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                final_url = (resp.geturl() or "").lower()
+                html = resp.read().decode("utf-8", errors="ignore").lower()
+                if "/login" in final_url or "entrar na minha conta" in html or 'action="/login"' in html:
+                    return {
+                        "reachable": True,
+                        "authenticated": False,
+                        "message": "Sessão expirada no 99Freelas (redirecionado para login). Renove os cookies no Painel.",
+                    }
+                return {
+                    "reachable": True,
+                    "authenticated": True,
+                    "message": "Sessão verificada online e ativa no 99Freelas.",
+                }
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return {
+                    "reachable": True,
+                    "authenticated": False,
+                    "message": f"Sessão recusada pelo 99Freelas (HTTP {e.code}). Renove os cookies.",
+                }
+            return {
+                "reachable": False,
+                "authenticated": None,
+                "message": f"Não foi possível confirmar sessão online (HTTP {e.code}); mantendo validação local.",
+            }
+        except Exception as e:
+            return {
+                "reachable": False,
+                "authenticated": None,
+                "message": f"Falha temporária de rede ao validar sessão online ({e}); mantendo validação local.",
+            }
+
+    def verify_session_health(self, live_check: bool = False, force: bool = False) -> Dict[str, Any]:
+        """Verifica a integridade local e (opcionalmente) online com cache TTL da sessão salva."""
         cookies = self.load_cookies()
         if not cookies:
             return {
                 "valid": False,
                 "has_cookies": False,
                 "cookie_count": 0,
-                "message": "Nenhum cookie de sessão encontrado. Execute 'iniciar_login.bat' para autenticar."
+                "live_verified": False,
+                "message": "Nenhum cookie de sessão encontrado. Faça login ou cole os cookies no Painel Web.",
             }
 
         # Checa presença de cookies de autenticação do 99Freelas
         has_jsession = "JSESSIONID" in cookies or any("session" in k.lower() for k in cookies)
         has_auth_hash = any(k in cookies for k in ["kmlicn", "kmlicin", "sgcn"])
+        locally_valid = has_jsession or has_auth_hash
 
-        is_valid = has_jsession or has_auth_hash
-        return {
-            "valid": is_valid,
-            "has_cookies": True,
-            "cookie_count": len(cookies),
-            "message": "Sessão válida e ativa no 99Freelas." if is_valid else "Cookies presentes, mas podem estar expirados."
-        }
+        if not locally_valid:
+            return {
+                "valid": False,
+                "has_cookies": True,
+                "cookie_count": len(cookies),
+                "live_verified": False,
+                "message": "Cookies presentes, mas faltam tokens de autenticação (JSESSIONID/kmlicn).",
+            }
+
+        if not live_check:
+            return {
+                "valid": True,
+                "has_cookies": True,
+                "cookie_count": len(cookies),
+                "live_verified": False,
+                "message": "Sessão válida e ativa no 99Freelas.",
+            }
+
+        now = time.time()
+        ttl = max(30, settings.SESSION_HEALTH_TTL_SECONDS)
+        if not force and self._live_cache is not None and (now - self._live_cache_ts) < ttl:
+            return dict(self._live_cache)
+
+        cookie_header = "; ".join([f"{k}={v}" for k, v in cookies.items()])
+        live_res = self._check_live_session(cookie_header)
+
+        if live_res["authenticated"] is False:
+            result = {
+                "valid": False,
+                "has_cookies": True,
+                "cookie_count": len(cookies),
+                "live_verified": True,
+                "message": live_res["message"],
+            }
+        elif live_res["authenticated"] is True:
+            result = {
+                "valid": True,
+                "has_cookies": True,
+                "cookie_count": len(cookies),
+                "live_verified": True,
+                "message": live_res["message"],
+            }
+        else:
+            # Erro temporário de rede não invalida cookies válidos localmente
+            result = {
+                "valid": True,
+                "has_cookies": True,
+                "cookie_count": len(cookies),
+                "live_verified": False,
+                "message": live_res["message"],
+            }
+
+        self._live_cache = dict(result)
+        self._live_cache_ts = now
+        return result
 
 
 session_manager = FreelasSession()

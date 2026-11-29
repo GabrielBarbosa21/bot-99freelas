@@ -1,6 +1,7 @@
-"""Controlador do Monitor em segundo plano para integração com o Painel Web (Card 5.1)."""
+"""Controlador do Monitor em segundo plano com Watchdog e Auto-Restart 24/7 (Card 5.1 & Card 7.2)."""
 
 import asyncio
+import time
 import threading
 from collections import deque
 from datetime import datetime
@@ -13,17 +14,27 @@ from bot_99freelas.config import settings
 
 
 class MonitorController:
-    """Gerenciador de ciclo de vida do monitor 24h integrado ao servidor web."""
+    """Gerenciador resiliente de ciclo de vida do monitor 24h integrado ao servidor web."""
 
-    def __init__(self, max_log_history: int = 150):
+    def __init__(self, max_log_history: int = 150, initial_backoff_seconds: int = 5, max_backoff_seconds: int = 60):
         self.max_log_history = max_log_history
+        self.initial_backoff_seconds = initial_backoff_seconds
+        self.max_backoff_seconds = max_backoff_seconds
         self._logs: deque = deque(maxlen=max_log_history)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._monitor: Optional[FreelasMonitor] = None
         self._thread: Optional[threading.Thread] = None
         self._is_running = False
+        self._stop_requested = False
+        self._expected_running = False
+        self._started_at: Optional[float] = None
         self._last_scan_time: Optional[str] = None
+        self._last_scan_ts: Optional[float] = None
         self._cycles_count = 0
+        self._restart_count = 0
+        self._last_error: Optional[str] = None
+        self._interval_seconds = settings.MONITOR_CHECK_INTERVAL_SECONDS
+        self._current_backoff = initial_backoff_seconds
 
     def add_log(self, message: str) -> None:
         """Registra um evento de log no buffer circular em memória."""
@@ -47,47 +58,122 @@ class MonitorController:
         """Informa se o monitor está ativo em execução."""
         return self._is_running and self._thread is not None and self._thread.is_alive()
 
-    def start(self, interval_seconds: int = 60) -> Dict[str, Any]:
-        """Inicia o monitor contínuo em background thread."""
+    @property
+    def uptime_seconds(self) -> int:
+        """Retorna tempo ativo do monitor em segundos."""
+        if not self._started_at or not self.is_running:
+            return 0
+        return max(0, int(time.time() - self._started_at))
+
+    def _create_monitor(self, interval_seconds: int) -> FreelasMonitor:
+        """Factory para criar instância do monitor (facilita testes e reinícios)."""
+        return FreelasMonitor(
+            check_interval_seconds=interval_seconds,
+            log_callback=self.add_log,
+        )
+
+    def start(self, interval_seconds: Optional[int] = None) -> Dict[str, Any]:
+        """Inicia o monitor contínuo em background thread com Watchdog de auto-recuperação."""
         with self._lock:
             if self.is_running:
                 return {"success": False, "message": "O monitor já está em execução."}
 
-            self._monitor = FreelasMonitor(
-                check_interval_seconds=interval_seconds,
-                log_callback=self.add_log,
-            )
+            self._interval_seconds = interval_seconds or settings.MONITOR_CHECK_INTERVAL_SECONDS
+            self._stop_requested = False
+            self._expected_running = True
             self._is_running = True
+            self._started_at = time.time()
+            self._last_error = None
+            self._current_backoff = self.initial_backoff_seconds
 
             def _thread_target():
-                self.add_log("🚀 Monitor unificado 24h iniciado com sucesso.")
+                self.add_log("🚀 Monitor unificado 24h iniciado com Watchdog de auto-recuperação.")
                 try:
-                    asyncio.run(self._monitor.run_loop())
-                except Exception as e:
-                    self.add_log(f"❌ Erro fatal no monitor: {e}")
+                    while not self._stop_requested:
+                        try:
+                            monitor_instance = self._create_monitor(self._interval_seconds)
+                            with self._lock:
+                                self._monitor = monitor_instance
+                            asyncio.run(monitor_instance.run_loop())
+
+                            if self._stop_requested:
+                                break
+
+                            # Loop retornou inesperadamente sem pedido de parada
+                            self._restart_count += 1
+                            self._last_error = "Ciclo do monitor encerrou inesperadamente."
+                            wait_sec = self._current_backoff
+                            self.add_log(
+                                f"⚠️ Watchdog: monitor encerrou inesperadamente. "
+                                f"Auto-restart #{self._restart_count} em {wait_sec}s..."
+                            )
+                        except Exception as e:
+                            if self._stop_requested:
+                                break
+                            self._restart_count += 1
+                            self._last_error = str(e)
+                            wait_sec = self._current_backoff
+                            self.add_log(
+                                f"❌ Watchdog: erro fatal no monitor ({e}). "
+                                f"Auto-restart #{self._restart_count} em {wait_sec}s..."
+                            )
+
+                        # Backoff exponencial fracionado para responder rápido a stop()
+                        for _ in range(max(1, int(wait_sec * 10))):
+                            if self._stop_requested:
+                                break
+                            time.sleep(0.1)
+                        self._current_backoff = min(self._current_backoff * 2, self.max_backoff_seconds)
                 finally:
-                    self._is_running = False
+                    with self._lock:
+                        self._is_running = False
+                        self._monitor = None
                     self.add_log("🛑 Monitor 24h pausado.")
 
-            self._thread = threading.Thread(target=_thread_target, daemon=True, name="FreelasMonitorWorker")
+            self._thread = threading.Thread(target=_thread_target, daemon=True, name="FreelasMonitorWatchdog")
             self._thread.start()
             return {"success": True, "message": "Monitor ativado com sucesso."}
 
     def stop(self) -> Dict[str, Any]:
-        """Solicita a interrupção suave do monitor contínuo."""
+        """Solicita a interrupção suave do monitor contínuo (desativa o Watchdog)."""
         with self._lock:
-            if not self.is_running or not self._monitor:
+            self._stop_requested = True
+            self._expected_running = False
+            if not self.is_running and not self._monitor:
                 return {"success": False, "message": "O monitor já se encontra pausado."}
 
-            self._monitor.stop()
+            if self._monitor:
+                self._monitor.stop()
             self._is_running = False
             self.add_log("⏳ Solicitando parada suave do monitor...")
             return {"success": True, "message": "Solicitação de parada enviada."}
 
     def record_scan_event(self) -> None:
-        """Registra a conclusão de um ciclo de varredura."""
+        """Registra a conclusão de um ciclo de varredura bem-sucedido."""
         self._last_scan_time = datetime.now().strftime("%d/%m %H:%M:%S")
+        self._last_scan_ts = time.time()
         self._cycles_count += 1
+        # Varredura bem-sucedida reseta o backoff do Watchdog
+        self._current_backoff = self.initial_backoff_seconds
+
+    def get_health(self) -> Dict[str, Any]:
+        """Retorna resumo de saúde para /health (Docker, Render, UptimeRobot e Supervisor)."""
+        running = self.is_running
+        session_health = session_manager.verify_session_health(live_check=False)
+        degraded = self._expected_running and not running
+        return {
+            "status": "degraded" if degraded else "healthy",
+            "service": "bot-99freelas",
+            "monitor_running": running,
+            "monitor_expected": self._expected_running,
+            "uptime_seconds": self.uptime_seconds,
+            "cycles_completed": self._cycles_count,
+            "restart_count": self._restart_count,
+            "last_scan": self._last_scan_time or "Nenhuma varredura ainda",
+            "last_error": self._last_error,
+            "session_valid": session_health["valid"],
+            "mode": "DRY-RUN" if settings.PROPOSAL_DRY_RUN else "LIVE",
+        }
 
     def get_status(self) -> Dict[str, Any]:
         """Retorna o estado operacional consolidado do monitor e sessão."""
@@ -96,14 +182,20 @@ class MonitorController:
         return {
             "active": self.is_running,
             "running": self.is_running,
+            "uptime_seconds": self.uptime_seconds,
             "cycles_completed": self._cycles_count,
+            "restart_count": self._restart_count,
+            "last_error": self._last_error,
             "last_scan": self._last_scan_time or "Nenhuma varredura ainda",
             "connections_used": connections_today,
             "max_connections": settings.MAX_CONNECTIONS_PER_DAY,
             "auto_submit_enabled": settings.AUTO_SUBMIT_ENABLED,
             "auto_submit_min_score": settings.AUTO_SUBMIT_MIN_SCORE,
+            "proposal_dry_run": settings.PROPOSAL_DRY_RUN,
+            "mode": "DRY-RUN" if settings.PROPOSAL_DRY_RUN else "LIVE",
             "session_valid": session_health["valid"],
             "session_message": session_health["message"],
+            "session_live_verified": session_health.get("live_verified", False),
         }
 
 
