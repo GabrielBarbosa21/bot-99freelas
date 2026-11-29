@@ -1,9 +1,13 @@
 @echo off
 title Bot 99Freelas - Painel de Controle Web
+cd /d "%~dp0"
+call "%~dp0_detect_python.bat"
+
 echo =========================================================
-echo  INICIANDO PAINEL DE CONTROLE WEB (KANBAN E METRICAS)
+echo  PAINEL DE CONTROLE WEB (KANBAN, METRICAS E MONITOR 24H)
+echo  Python detectado: %BOT_PYTHON%
 echo =========================================================
 echo.
-"C:\Users\Gabriel\AppData\Local\Programs\Python\Python313\python.exe" -m bot_99freelas dashboard
+"%BOT_PYTHON%" -m bot_99freelas dashboard
 echo.
 pause

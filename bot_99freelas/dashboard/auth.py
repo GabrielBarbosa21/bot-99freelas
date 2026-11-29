@@ -127,8 +127,11 @@ def clear_failed_login(client_ip: str) -> None:
 
 def validate_credentials(user: str, password: str) -> bool:
     """Valida as credenciais com verificação segura contra timing attacks."""
-    expected_user = settings.ADMIN_USERNAME
-    expected_pass = settings.ADMIN_PASSWORD
+    expected_user = (settings.ADMIN_USERNAME or "").strip()
+    expected_pass = (settings.ADMIN_PASSWORD or "").strip()
+    if not expected_user or not expected_pass:
+        logger.warning("Tentativa de login recusada: ADMIN_USERNAME ou ADMIN_PASSWORD não configurado.")
+        return False
     user_ok = hmac.compare_digest(user.strip(), expected_user)
     pass_ok = hmac.compare_digest(password.strip(), expected_pass)
     return user_ok and pass_ok

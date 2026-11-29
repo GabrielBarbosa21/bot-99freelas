@@ -28,6 +28,11 @@ def main() -> None:
     # Comando: monitor
     subparsers.add_parser("monitor", help="Inicia o monitor assíncrono em background")
 
+    # Comando: supervisor (Card 7.5)
+    sup_parser = subparsers.add_parser("supervisor", help="Inicia o supervisor 24/7 com auto-restart e healthcheck")
+    sup_parser.add_argument("--port", type=int, default=None, help="Porta HTTP do painel web (padrão: 5000)")
+    sup_parser.add_argument("--open-browser", action="store_true", help="Abre o navegador automaticamente ao iniciar")
+
     # Comando: login
     subparsers.add_parser("login", help="Abre o navegador Chrome para login com Google e captura de sessão")
 
@@ -57,6 +62,9 @@ def main() -> None:
             asyncio.run(monitor.run_loop())
         except KeyboardInterrupt:
             print("\n🛑 Monitor encerrado com sucesso.")
+    elif args.command == "supervisor":
+        from bot_99freelas.supervisor import run_supervisor
+        sys.exit(run_supervisor(port=args.port, no_browser=not getattr(args, "open_browser", False)))
     elif args.command == "login":
         from bot_99freelas.crawler.browser_login import run_browser_login
         run_browser_login()

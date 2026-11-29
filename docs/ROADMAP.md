@@ -47,8 +47,18 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 6.1**: Autenticação e Segurança do Painel Web (Login Seguro & Proteção de Rotas).
 - [x] **Card 6.2**: Redesign Visual Minimalista da UI (Dashboard Clean & Fila de Aprovação).
 - [x] **Card 6.3**: Controle Granular de Varredura e Filtros de Busca (Tags, Categorias e Blacklist).
-- [ ] **Card 6.4**: WhatsApp Copilot — Aprovação de Conexões e Propostas com 1 Comando.
-- [ ] **Card 6.5**: Ponte Bidirecional WhatsApp ➔ Chat do 99Freelas (Notificação e Resposta).
-- [ ] **Card 6.6**: Relatório Periódico de 1 Hora no WhatsApp (Métricas e Execução).
+- [x] **Card 6.4**: WhatsApp Copilot — Aprovação de Conexões e Propostas com 1 Comando.
+- [x] **Card 6.5**: Ponte Bidirecional WhatsApp ➔ Chat do 99Freelas (Notificação e Resposta).
+- [x] **Card 6.6**: Relatório Periódico de 1 Hora no WhatsApp (Métricas e Execução).
+
+---
+
+### 📌 Fase 7: Estabilidade 24/7, Segurança & Pronto para Produção
+- [x] **Card 7.1**: Segurança e Higiene de Credenciais (Pré-Produção — sem segredos no código).
+- [x] **Card 7.2**: Servidor Concorrente (`ThreadingHTTPServer`), Watchdog do Monitor com Auto-Restart e `/health` Real.
+- [x] **Card 7.3**: Persistência Atômica em Volume (`DATA_DIR`) e Gestão Real de Sessão/Cookies do 99Freelas.
+- [x] **Card 7.4**: Submissão Configurável (`PROPOSAL_DRY_RUN`) e Fluxo Real de Aprovação de Propostas.
+- [x] **Card 7.5**: Supervisor 24/7 no Windows (Auto-Restart, Lockfile, Logs e Detector Automático de Python).
+- [x] **Card 7.6**: Infraestrutura Pronta para Produção 24/7 (Docker, Render/Railway/VPS, Docs e Validação Completa).
 
 
