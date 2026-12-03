@@ -226,6 +226,33 @@ class Database:
         """Verifica se ainda é permitido enviar proposta hoje conforme limite."""
         return self.get_today_connections_used() < self.get_max_connections_per_day()
 
+    def get_auto_submit_config(self) -> Dict[str, Any]:
+        """Retorna configuração dinâmica de Auto-Envio (prioriza painel/DB, fallback .env)."""
+        saved = self._data.get("search_config", {})
+        enabled = saved.get("auto_submit_enabled")
+        if enabled is None:
+            enabled = bool(settings.AUTO_SUBMIT_ENABLED)
+        min_score = saved.get("auto_submit_min_score")
+        if min_score is None:
+            min_score = float(settings.AUTO_SUBMIT_MIN_SCORE)
+        try:
+            min_score = max(70.0, min(100.0, float(min_score)))
+        except (TypeError, ValueError):
+            min_score = 90.0
+        return {
+            "enabled": bool(enabled),
+            "min_score": min_score,
+        }
+
+    def has_sent_proposal_for_project(self, project_id: str) -> bool:
+        """Verifica se já existe proposta enviada para este projeto (proteção contra duplicidade)."""
+        pid = str(project_id)
+        for p in self._data.get("proposals", []):
+            if str(p.get("project_id")) == pid and p.get("status") == "sent":
+                return True
+        proj = self._data.get("projects", {}).get(pid, {})
+        return proj.get("status") == "proposal_sent"
+
     def get_pending_proposals(self) -> List[Dict[str, Any]]:
         """Retorna todas as propostas que aguardam aprovação humana com dados do projeto."""
         proposals = self._data.get("proposals", [])
@@ -287,10 +314,12 @@ class Database:
         edited_text: Optional[str] = None,
         price: Optional[float] = None,
         dispatch: bool = True,
+        auto_submitted: bool = False,
     ) -> Tuple[bool, str]:
         """Aprova e despacha a proposta pendente, respeitando os limites diários (Card 6.2 & Card 7.4)."""
+        max_conns = self.get_max_connections_per_day()
         if not self.can_send_proposal_today():
-            return False, f"Limite diário de {settings.MAX_CONNECTIONS_PER_DAY} conexões atingido."
+            return False, f"Limite diário de {max_conns} conexões atingido."
 
         proposals = self._data.get("proposals", [])
         target = None
@@ -348,6 +377,7 @@ class Database:
         target["price"] = final_price
         target["status"] = "sent"
         target["simulated"] = simulated
+        target["auto_submitted"] = bool(auto_submitted)
         target["submission_message"] = submission_msg
         target["approved_at"] = datetime.now().isoformat()
 
@@ -357,10 +387,11 @@ class Database:
         self.increment_today_connections()
         self._save()
         mode_label = "[DRY-RUN]" if simulated else "[ENVIO LIVE]"
+        origin_label = " [AUTO ≥90%]" if auto_submitted else ""
         return (
             True,
-            f"Proposta #{prop_id} aprovada com sucesso! {mode_label} "
-            f"Conexão debitada ({self.get_today_connections_used()}/{settings.MAX_CONNECTIONS_PER_DAY}).",
+            f"Proposta #{prop_id} aprovada com sucesso! {mode_label}{origin_label} "
+            f"Conexão debitada ({self.get_today_connections_used()}/{max_conns}).",
         )
 
     def get_search_config(self) -> Dict[str, Any]:
@@ -389,6 +420,7 @@ class Database:
         except (ValueError, TypeError):
             pages_to_scan = 2
 
+        auto_cfg = self.get_auto_submit_config()
         return {
             "target_keywords": target_kw,
             "blacklist_keywords": blacklist_kw,
@@ -399,6 +431,8 @@ class Database:
             "max_proposals": int(saved.get("max_proposals", settings.MAX_PROPOSALS)),
             "min_budget": float(saved.get("min_budget", settings.MIN_BUDGET)),
             "max_connections_per_day": self.get_max_connections_per_day(),
+            "auto_submit_enabled": auto_cfg["enabled"],
+            "auto_submit_min_score": auto_cfg["min_score"],
         }
 
     def save_search_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -446,7 +480,19 @@ class Database:
         if "max_connections_per_day" in new_config:
             try:
                 current["max_connections_per_day"] = max(1, min(100, int(new_config["max_connections_per_day"])))
-            except (ValueError, TypeError):
+            except (TypeError, ValueError):
+                pass
+
+        if "auto_submit_enabled" in new_config:
+            val = new_config["auto_submit_enabled"]
+            current["auto_submit_enabled"] = (
+                val.lower() in ("true", "1", "yes", "on") if isinstance(val, str) else bool(val)
+            )
+
+        if "auto_submit_min_score" in new_config:
+            try:
+                current["auto_submit_min_score"] = max(70.0, min(100.0, float(new_config["auto_submit_min_score"])))
+            except (TypeError, ValueError):
                 pass
 
         self._data["search_config"] = current
@@ -537,7 +583,7 @@ class Database:
 
         pending_count = len(self.get_pending_proposals())
         used_connections = self.get_today_connections_used()
-        remaining_connections = max(0, settings.MAX_CONNECTIONS_PER_DAY - used_connections)
+        remaining_connections = max(0, self.get_max_connections_per_day() - used_connections)
 
         top_rejections = sorted(rejection_reasons.items(), key=lambda x: x[1], reverse=True)[:3]
 

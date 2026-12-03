@@ -384,6 +384,45 @@ class TelegramNotifier:
         kb = self.proposal_keyboard(prop_id, project.url)
         return await self.send_message(msg, reply_markup=kb)
 
+    async def send_auto_submitted_confirmation(
+        self,
+        project: Project,
+        proposal: GeneratedProposal,
+        prop_id: Optional[int] = None,
+        score: float = 0.0,
+        simulated: bool = False,
+        min_score: float = 90.0,
+    ) -> bool:
+        """Envia confirmação limpa no Telegram quando uma proposta ≥90% é enviada automaticamente."""
+        cfg = self._load_config()
+        if not cfg.get("notify_proposals", True):
+            return False
+        mode_tag = "🧪 DRY-RUN" if simulated else "🚀 LIVE (Enviada no 99F)"
+        used = db.get_today_connections_used()
+        max_c = db.get_max_connections_per_day()
+        preview = (proposal.text or "").strip()
+        if len(preview) > 1000:
+            preview = preview[:1000].rstrip() + "\n… (texto completo no painel)"
+        msg = (
+            f"⚡ <b>PROPOSTA #{prop_id or '-'} ENVIADA AUTOMATICAMENTE!</b>\n"
+            f"<i>{mode_tag} • ⭐ Score {score:.0f}/100 (≥ {min_score:.0f}%) • Conexões hoje: {used}/{max_c}</i>\n\n"
+            f"📌 <b>{_esc(project.title)}</b>\n"
+            f"👤 {_esc(project.client.name)} | 👥 {project.proposals_count} prop.\n"
+            f"💵 <b>Oferta enviada:</b> R$ {proposal.price:.2f} ({proposal.delivery_days} dia(s))\n\n"
+            f"<pre>{_esc(preview)}</pre>"
+        )
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🔗 Abrir no 99Freelas", "url": project.url or "https://www.99freelas.com.br/my-proposals"}],
+                [
+                    {"text": "📈 Minhas Propostas", "callback_data": "cmd:propostas"},
+                    {"text": "⚙️ Auto-Envio", "callback_data": "cmd:modo"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        return await self.send_message(msg, reply_markup=kb)
+
     def send_scan_activity_alert(self, summary: Dict[str, Any]) -> bool:
         """Notifica no Telegram apenas quando uma varredura aprova oportunidades reais (evita poluição)."""
         cfg = self._load_config()
@@ -419,12 +458,14 @@ class TelegramNotifier:
     # --- Construtores de Respostas dos Comandos ---
 
     def _build_menu_response(self) -> tuple[str, Dict[str, Any]]:
-        mode = "🚀 LIVE (Envio Real)" if not settings.PROPOSAL_DRY_RUN else "🧪 DRY-RUN (Simulação)"
+        mode = "🚀 LIVE" if not settings.PROPOSAL_DRY_RUN else "🧪 DRY-RUN"
+        auto_cfg = db.get_auto_submit_config()
+        auto_tag = f"⚡ Auto ≥{auto_cfg['min_score']:.0f}%" if auto_cfg["enabled"] else "✋ Manual"
         pending = len(db.get_pending_proposals())
         used = db.get_today_connections_used()
         text = (
             "🤖 <b>Bot 99Freelas — Central Telegram</b>\n"
-            f"Modo: <b>{mode}</b> | Conexões hoje: <b>{used}/{db.get_max_connections_per_day()}</b> | Fila: <b>{pending}</b>\n\n"
+            f"<b>{mode}</b> • <b>{auto_tag}</b> • Conexões: <b>{used}/{db.get_max_connections_per_day()}</b> • Fila: <b>{pending}</b>\n\n"
             "Escolha uma ação abaixo para acompanhar ou controlar o bot em tempo real:"
         )
         return text, self.main_menu_keyboard()
@@ -438,10 +479,12 @@ class TelegramNotifier:
         s = st.get("last_scan_summary", {})
         cats = ", ".join(cfg.get("categories", [])) or "nenhuma"
         queries = ", ".join(cfg.get("search_queries", [])) or "nenhum"
+        auto_cfg = db.get_auto_submit_config()
         text = (
             "📊 <b>STATUS EM TEMPO REAL — BOT 99FREELAS</b>\n\n"
             f"• Monitor: {'🟢 <b>Ativo</b>' if st.get('running') else '⏸️ <b>Pausado</b>'} (Ciclos: {st.get('cycles_completed', 0)})\n"
             f"• Modo de envio: {'🚀 <b>LIVE (Real)</b>' if not st.get('proposal_dry_run') else '🧪 <b>DRY-RUN</b>'}\n"
+            f"• Auto-Envio: {'⚡ <b>ATIVO (≥ ' + str(int(auto_cfg['min_score'])) + '%)</b>' if auto_cfg['enabled'] else '✋ <b>Desativado</b>'}\n"
             f"• Sessão 99Freelas: {'🔑 <b>Conectada</b>' if st.get('session_valid') else '⚠️ <b>Desconectada</b>'}\n"
             f"• Gemini IA: {'✨ <b>' + _esc(gemini_service.model) + '</b>' if gemini_service.is_configured() else 'Off'}\n"
             f"• Conexões hoje: <b>{st.get('connections_used', 0)}/{st.get('max_connections', 3)}</b>\n"
@@ -757,16 +800,25 @@ class TelegramNotifier:
 
     def _build_modo_response(self) -> tuple[str, Dict[str, Any]]:
         is_dry = settings.PROPOSAL_DRY_RUN
+        auto_cfg = db.get_auto_submit_config()
+        auto_on = bool(auto_cfg["enabled"])
+        auto_min = float(auto_cfg["min_score"])
         text = (
-            "⚙️ <b>MODO DE ENVIO DE PROPOSTAS</b>\n\n"
-            f"Atual: {'🧪 <b>DRY-RUN (Simulação)</b>' if is_dry else '🚀 <b>LIVE (Envio Real no 99Freelas)</b>'}\n\n"
-            "No modo <b>LIVE</b>, toda proposta que você aprovar aqui ou no painel é enviada de verdade no 99Freelas."
+            "⚙️ <b>MODO DE ENVIO &amp; AUTO-ENVIO</b>\n\n"
+            f"• Envio: {'🧪 <b>DRY-RUN (Simulação)</b>' if is_dry else '🚀 <b>LIVE (Envio Real no 99Freelas)</b>'}\n"
+            f"• Auto-Envio (≥ {auto_min:.0f}%): {'⚡ <b>ATIVO</b> (envia direto e manda só confirmação)' if auto_on else '✋ <b>DESATIVADO</b> (pede aprovação em tudo)'}\n\n"
+            "<i>Trava de segurança: o auto-envio só dispara quando o Gemini IA valida a oportunidade com nota ≥ "
+            f"{auto_min:.0f}/100 e dentro do limite diário ({db.get_today_connections_used()}/{db.get_max_connections_per_day()}).</i>"
         )
         kb = {
             "inline_keyboard": [
                 [
                     {"text": "🚀 Ativar LIVE (Real)", "callback_data": "mode:live"},
                     {"text": "🧪 Ativar DRY-RUN", "callback_data": "mode:dry"},
+                ],
+                [
+                    {"text": f"⚡ Auto ≥{auto_min:.0f}% ON", "callback_data": "auto:on"},
+                    {"text": "✋ Auto OFF", "callback_data": "auto:off"},
                 ],
                 [{"text": "🏠 Menu", "callback_data": "cmd:menu"}],
             ]
@@ -1151,6 +1203,21 @@ class TelegramNotifier:
                 else:
                     self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "callback": data}
+
+        # Alternar Auto-Envio >= 90%
+        if data in ("auto:on", "auto:off"):
+            enable = (data == "auto:on")
+            db.save_search_config({"auto_submit_enabled": enable})
+            auto_min = db.get_auto_submit_config()["min_score"]
+            label = f"⚡ Auto-Envio ≥{auto_min:.0f}% ATIVADO!" if enable else "✋ Auto-Envio DESATIVADO"
+            if cq_id:
+                self.answer_callback_query(cq_id, label)
+            text, kb = self._build_modo_response()
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "auto_submit_enabled": enable}
 
         # Alternar modo LIVE / DRY-RUN
         if data in ("mode:live", "mode:dry"):

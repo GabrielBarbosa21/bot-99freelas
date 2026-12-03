@@ -63,7 +63,7 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("AUTO_SUBMIT_ENABLED", "false").lower() in ("true", "1", "yes")
     )
     AUTO_SUBMIT_MIN_SCORE: float = Field(
-        default_factory=lambda: float(os.getenv("AUTO_SUBMIT_MIN_SCORE", "80.0"))
+        default_factory=lambda: float(os.getenv("AUTO_SUBMIT_MIN_SCORE", "90.0"))
     )
     PROPOSAL_DRY_RUN: bool = Field(
         default_factory=lambda: os.getenv("PROPOSAL_DRY_RUN", "true").lower() in ("true", "1", "yes")

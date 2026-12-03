@@ -23,11 +23,11 @@ class GeminiService:
     """Serviço de inteligência artificial com modelos Google Gemini (Gemini 3.5 Flash Lite / 3.6 Flash)."""
 
     FALLBACK_MODELS = [
-        ("v1beta", "gemini-3.5-flash-lite"),
-        ("v1beta", "gemini-3.6-flash"),
+        ("v1beta", "gemini-2.5-flash-lite"),
+        ("v1beta", "gemini-2.5-flash"),
         ("v1beta", "gemini-flash-lite-latest"),
-        ("v1beta", "gemini-3.7-flash"),
         ("v1beta", "gemini-2.0-flash"),
+        ("v1beta", "gemini-3.5-flash-lite"),
     ]
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
@@ -80,13 +80,13 @@ class GeminiService:
                         for m in models
                         if "generateContent" in m.get("supportedGenerationMethods", [])
                     ]
-                    # Ordem de preferência de modelos rápidos
+                    # Ordem de preferência de modelos rápidos e estáveis
                     for preferred in [
-                        "gemini-3.5-flash-lite",
-                        "gemini-3.6-flash",
+                        "gemini-2.5-flash-lite",
+                        "gemini-2.5-flash",
                         "gemini-flash-lite-latest",
-                        "gemini-3.7-flash",
                         "gemini-2.0-flash",
+                        "gemini-3.5-flash-lite",
                     ]:
                         if preferred in available:
                             self.model = preferred
@@ -170,6 +170,7 @@ class GeminiService:
             payload["generationConfig"]["responseMimeType"] = "application/json"
 
         data = json.dumps(payload).encode("utf-8")
+        had_transient_error = False
 
         for ver, mod in attempts:
             url = f"https://generativelanguage.googleapis.com/{ver}/models/{mod}:generateContent?key={api_key}"
@@ -189,8 +190,8 @@ class GeminiService:
                         parts = content.get("parts", [])
                         if parts:
                             self.last_error = ""
-                            # Atualiza modelo fixado
-                            if self.model != mod or self.api_version != ver:
+                            # Atualiza modelo fixado apenas se o anterior não era o atual e não houve erro transitório
+                            if (self.model != mod or self.api_version != ver) and not had_transient_error:
                                 self.model = mod
                                 self.api_version = ver
                                 self.set_api_key(api_key, mod)
@@ -203,9 +204,11 @@ class GeminiService:
                 except Exception:
                     err_msg = str(e.reason)
                 self.last_error = f"Erro HTTP {e.code}: {err_msg}"
-                # Se for 404 (modelo não suportado), continua para o próximo fallback
-                if e.code == 404:
-                    logger.info(f"Modelo {mod} ({ver}) deu 404, tentando próximo fallback...")
+                # Em 404 (modelo inexistente) ou sobrecarga temporária (429/500/502/503/504), tenta próximo fallback!
+                if e.code in (404, 429, 500, 502, 503, 504):
+                    if e.code != 404:
+                        had_transient_error = True
+                    logger.info(f"Modelo {mod} ({ver}) retornou HTTP {e.code}, tentando próximo fallback...")
                     continue
                 else:
                     logger.warning(f"Erro HTTP ao chamar Gemini ({e.code}): {err_msg}")

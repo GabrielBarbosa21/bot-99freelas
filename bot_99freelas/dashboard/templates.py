@@ -549,6 +549,24 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                             <span class="text-[10px] text-slate-500">Suba no Plano Pro!</span>
                         </div>
                     </div>
+
+                    <div class="bg-emerald-950/30 border border-emerald-500/30 rounded-lg p-3.5 space-y-2">
+                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="filter-auto-submit-enabled" class="rounded bg-slate-900 border-emerald-600 text-emerald-500 focus:ring-emerald-500">
+                                <span class="text-xs font-bold text-emerald-300">⚡ Auto-Envio Direto para Notas Altas</span>
+                            </label>
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[11px] text-slate-400">Score mínimo:</span>
+                                <input type="number" min="70" max="100" id="filter-auto-submit-min-score" value="90"
+                                    class="w-16 bg-slate-950 border border-emerald-700/50 rounded-md px-2 py-1 text-xs text-emerald-200 text-center font-bold focus:outline-none focus:border-emerald-400">
+                                <span class="text-[11px] text-emerald-300 font-semibold">%</span>
+                            </div>
+                        </div>
+                        <p class="text-[11px] text-slate-400 leading-relaxed">
+                            Projetos validados pelo Gemini IA com nota igual ou acima do mínimo são enviados direto no 99Freelas e enviam apenas a confirmação no Telegram. Abaixo disso, seguem para sua aprovação manual.
+                        </p>
+                    </div>
                 </div>
             </div>
         </section>
@@ -1073,7 +1091,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function getInitials(name) {
-            const parts = String(name || 'CL').trim().split(/\s+/).filter(Boolean);
+            const parts = String(name || 'CL').trim().split(/\\s+/).filter(Boolean);
             if (!parts.length) return 'CL';
             return (parts[0][0] + (parts[1] ? parts[1][0] : (parts[0][1] || ''))).toUpperCase();
         }
@@ -1153,7 +1171,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 const initials = escapeHtml(getInitials(c.sender_name || 'Cliente'));
                 const timeStr = formatChatTime(c.timestamp_ms);
                 const prefix = c.sent_by_me ? 'Você: ' : '';
-                const snippet = String(c.last_text || '').replace(/\s+/g, ' ').trim();
+                const snippet = String(c.last_text || '').replace(/\\s+/g, ' ').trim();
                 const activeCls = isActive
                     ? 'bg-indigo-600/15 border-l-2 border-l-indigo-400'
                     : 'hover:bg-slate-800/60 border-l-2 border-l-transparent';
@@ -2309,6 +2327,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 const maxEl = document.getElementById('filter-max-proposals');
                 const minEl = document.getElementById('filter-min-budget');
                 const connEl = document.getElementById('filter-max-connections');
+                const autoEnEl = document.getElementById('filter-auto-submit-enabled');
+                const autoScEl = document.getElementById('filter-auto-submit-min-score');
 
                 if (targetEl) targetEl.value = (cfg.target_keywords || []).join(', ');
                 if (blackEl) blackEl.value = (cfg.blacklist_keywords || []).join(', ');
@@ -2319,6 +2339,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 if (maxEl) maxEl.value = cfg.max_proposals || 15;
                 if (minEl) minEl.value = cfg.min_budget || 100;
                 if (connEl) connEl.value = cfg.max_connections_per_day || 3;
+                if (autoEnEl) autoEnEl.checked = !!cfg.auto_submit_enabled;
+                if (autoScEl) autoScEl.value = cfg.auto_submit_min_score ?? 90;
             } catch (e) {
                 console.error("Erro ao carregar filtros:", e);
             }
@@ -2334,6 +2356,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             const maxProps = document.getElementById('filter-max-proposals').value;
             const minBudget = document.getElementById('filter-min-budget').value;
             const maxConn = document.getElementById('filter-max-connections')?.value || 3;
+            const autoEnabled = !!document.getElementById('filter-auto-submit-enabled')?.checked;
+            const autoMinScore = document.getElementById('filter-auto-submit-min-score')?.value || 90;
 
             try {
                 const res = await fetch('/api/search/config', {
@@ -2348,7 +2372,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         pages_to_scan: pagesToScan,
                         max_proposals: maxProps,
                         min_budget: minBudget,
-                        max_connections_per_day: maxConn
+                        max_connections_per_day: maxConn,
+                        auto_submit_enabled: autoEnabled,
+                        auto_submit_min_score: autoMinScore
                     })
                 }).then(r => r.json());
 

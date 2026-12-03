@@ -26,7 +26,7 @@ class FilterResult(BaseModel):
 class ProjectFilter:
     """Motor de filtragem, calibração Sniper e ranqueamento de projetos."""
 
-    # Palavras-chave indicativas de spam, golpes ou demandas inviáveis
+    # Palavras-chave indicativas de spam, golpes ou demandas inviáveis/irregulares
     SPAM_PATTERNS = [
         r"trabalhe em casa digitando",
         r"ganhe dinheiro assistindo",
@@ -36,6 +36,13 @@ class ProjectFilter:
         r"contato direto por telegram",
         r"envie comprovante para liberar",
         r"trabalho fácil sem experiência ganhando \d+",
+        r"tira(?:r)? conta google",
+        r"desbloqueio.{0,20}conta google",
+        r"\bfrp\b",
+        r"inje[çc][ãa]o na mem[óo]ria",
+        r"\b(?:aimbot|wallhack|game cheat)\b",
+        r"clonar whatsapp",
+        r"invadir conta",
     ]
 
     # Palavras-chave de escopo abusivo vs orçamento baixo ("clone de uber por 50 reais")
@@ -90,8 +97,14 @@ class ProjectFilter:
                 matched_stacks.append(stack_name)
 
         for custom_kw in active_targets:
-            if custom_kw and custom_kw.lower() in text_to_check and custom_kw.capitalize() not in matched_stacks:
-                matched_stacks.append(custom_kw.capitalize())
+            kw_clean = (custom_kw or "").strip().lower()
+            if not kw_clean:
+                continue
+            # Usa fronteira de palavra inteira para evitar falsos positivos (ex: "ia" em "cria"/"memória"/"diário")
+            if re.search(rf"(?<!\w){re.escape(kw_clean)}(?!\w)", text_to_check):
+                label = kw_clean.capitalize()
+                if label not in matched_stacks:
+                    matched_stacks.append(label)
         return matched_stacks
 
     def evaluate(self, project: Project, force_ai: bool = False) -> FilterResult:
@@ -271,9 +284,15 @@ class ProjectFilter:
                 elif gemini_service.last_error:
                     ai_error = gemini_service.last_error
                     logger.warning(f"Gemini não retornou avaliação para '{project.title}': {ai_error}")
+                    if final_score > 84.0:
+                        final_score = 84.0
+                    warnings.append("⚠️ IA Gemini indisponível nesta triagem (score limitado a 84 por segurança).")
         except Exception as e:
             ai_error = str(e)
             logger.warning(f"Falha ao avaliar projeto '{project.title}' com Gemini: {e}")
+            if final_score > 84.0:
+                final_score = 84.0
+            warnings.append("⚠️ Erro ao consultar IA Gemini (score limitado a 84 por segurança).")
 
         if accepted and final_score >= 90.0:
             reasons.append("🔥 Prioridade Máxima Sniper: Score 90+!")

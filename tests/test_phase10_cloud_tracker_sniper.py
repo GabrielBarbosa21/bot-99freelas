@@ -210,6 +210,136 @@ class TestCard105FreshnessSniperAndTelegramFilters(unittest.TestCase):
         db.save_search_config({"max_connections_per_day": 15})
         self.assertEqual(db.get_max_connections_per_day(), 15)
 
+    def test_whole_word_tags_spam_block_gemini_cap_and_auto_submit_90(self):
+        import asyncio
+        import urllib.error
+        from bot_99freelas.config import settings
+        from bot_99freelas.crawler.monitor import FreelasMonitor
+        from bot_99freelas.intelligence.gemini import GeminiService
+
+        pf = ProjectFilter()
+
+        # 1. Palavra "ia" não deve dar falso positivo em "cria"/"diário"/"residencial"
+        p_false = Project(
+            id="90001",
+            url="https://www.99freelas.com.br/project/p-90001",
+            title="Prontuário diário residencial",
+            description="Precisaria de uma planilha simples para controle diário.",
+            category="Web, Mobile e Software",
+            proposals_count=1,
+            client=ClientProfile(name="João"),
+        )
+        with patch("bot_99freelas.intelligence.gemini.gemini_service.is_configured", return_value=False):
+            ev_false = pf.evaluate(p_false)
+        self.assertNotIn("Ia", ev_false.matched_tags)
+
+        # 2. Projetos irregulares bloqueados imediatamente
+        for bad_title in ("TIRA CONTA GOOGLE, CRIA FERRAMENTA", "Software de injeção na memória de jogos"):
+            p_bad = Project(
+                id="90002",
+                url="https://www.99freelas.com.br/project/bad-90002",
+                title=bad_title,
+                description="Preciso urgente",
+                category="Web, Mobile e Software",
+                proposals_count=0,
+                client=ClientProfile(name="X"),
+            )
+            ev_bad = pf.evaluate(p_bad)
+            self.assertFalse(ev_bad.accepted)
+            self.assertEqual(ev_bad.score, 0.0)
+
+        # 3. Se Gemini está configurado mas falha (503), score fica limitado a <= 84 (nunca auto-envia >=90!)
+        p_good = Project(
+            id="90003",
+            url="https://www.99freelas.com.br/project/python-bot-90003",
+            title="Bot Python Automação API",
+            description="Preciso de um script Python com FastAPI e automação urgente em 2 dias.",
+            category="Web, Mobile e Software",
+            proposals_count=1,
+            budget_min=500.0,
+            budget_max=800.0,
+            client=ClientProfile(name="Ana"),
+        )
+        with patch("bot_99freelas.intelligence.gemini.gemini_service.is_configured", return_value=True), \
+             patch("bot_99freelas.intelligence.gemini.gemini_service.evaluate_project", return_value=None), \
+             patch("bot_99freelas.intelligence.gemini.gemini_service.last_error", "Erro HTTP 503"):
+            ev_cap = pf.evaluate(p_good)
+        self.assertLessEqual(ev_cap.score, 84.0)
+
+        # 4. Gemini fallback em HTTP 503 tenta próximo modelo em vez de desistir
+        gs = GeminiService(api_key="fake-key", model="gemini-3.5-flash-lite")
+        call_urls = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return json.dumps({"candidates": [{"content": {"parts": [{"text": "OK_FALLBACK"}]}}]}).encode("utf-8")
+
+        def fake_urlopen(req, timeout=20):
+            call_urls.append(req.full_url)
+            if len(call_urls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
+            return _FakeResp()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = gs.call_gemini("teste")
+        self.assertEqual(out, "OK_FALLBACK")
+        self.assertEqual(len(call_urls), 2)
+
+        # 5. Auto-Envio >= 90% envia direto e manda APENAS confirmação no Telegram
+        db._data["projects"] = {}
+        db._data["proposals"] = []
+        db._data["daily_connections"] = {}
+        db.save_search_config({"auto_submit_enabled": True, "auto_submit_min_score": 90.0, "max_connections_per_day": 10})
+        orig_dry = settings.PROPOSAL_DRY_RUN
+        settings.PROPOSAL_DRY_RUN = True
+        try:
+            mon = FreelasMonitor()
+            confirm_calls = []
+            alert_calls = []
+
+            async def fake_confirm(*a, **kw):
+                confirm_calls.append((a, kw))
+                return True
+
+            async def fake_alert(*a, **kw):
+                alert_calls.append((a, kw))
+                return True
+
+            with patch("bot_99freelas.intelligence.gemini.gemini_service.is_configured", return_value=True), \
+                 patch("bot_99freelas.intelligence.gemini.gemini_service.evaluate_project", return_value={"score": 96, "accepted": True, "reason": "Excelente fit Python"}), \
+                 patch("bot_99freelas.crawler.parser.FreelasParser.fetch_and_enrich_project", return_value=(p_good, {})), \
+                 patch("bot_99freelas.crawler.monitor.telegram_notifier.send_auto_submitted_confirmation", side_effect=fake_confirm), \
+                 patch("bot_99freelas.crawler.monitor.telegram_notifier.send_proposal_alert", side_effect=fake_alert):
+                asyncio.run(mon.process_project(p_good))
+
+            self.assertEqual(len(confirm_calls), 1)
+            self.assertEqual(len(alert_calls), 0)
+            self.assertEqual(len(db.get_pending_proposals()), 0)
+            self.assertEqual(db._data["proposals"][-1]["status"], "sent")
+            self.assertTrue(db._data["proposals"][-1]["auto_submitted"])
+            self.assertEqual(db.get_project("90003")["status"], "proposal_sent")
+        finally:
+            settings.PROPOSAL_DRY_RUN = orig_dry
+
+        # 6. Botões Telegram auto:on / auto:off
+        with patch.object(self.tg, "answer_callback_query", return_value=True), \
+             patch.object(self.tg, "edit_message_text", return_value=True):
+            r_off = self.tg.handle_webhook_update({
+                "callback_query": {"id": "cq-a1", "data": "auto:off", "message": {"message_id": 91, "chat": {"id": 901857}}}
+            })
+            self.assertFalse(r_off["auto_submit_enabled"])
+            self.assertFalse(db.get_auto_submit_config()["enabled"])
+
+            r_on = self.tg.handle_webhook_update({
+                "callback_query": {"id": "cq-a2", "data": "auto:on", "message": {"message_id": 91, "chat": {"id": 901857}}}
+            })
+            self.assertTrue(r_on["auto_submit_enabled"])
+            self.assertTrue(db.get_auto_submit_config()["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -253,7 +253,11 @@ class FreelasMonitor:
         for r in eval_result.reasons:
             self.log(f"      • {r}")
 
-        # 3. Validação de Conexões Diárias
+        # 3. Proteção contra duplicidade + Validação de Conexões Diárias
+        if db.has_sent_proposal_for_project(project.id):
+            self.log("   ℹ️ Já existe proposta enviada para este projeto. Ignorando duplicidade.")
+            return "approved"
+
         if not db.can_send_proposal_today():
             self.log("   ⚠️ Limite diário de conexões atingido! Guardado no banco para amanhã.")
             return "approved"
@@ -303,16 +307,37 @@ class FreelasMonitor:
 
         self.log(f"   💰 Preço Estratégico: R$ {proposal.price:.2f} (Prazo: {proposal.delivery_days} dias)")
 
-        # 5. Despacho 100% Autônomo se o Score for alto
-        if settings.AUTO_SUBMIT_ENABLED and eval_result.score >= settings.AUTO_SUBMIT_MIN_SCORE:
-            self.log("   ⚡ [MODO AUTÔNOMO] Enviando proposta diretamente no 99Freelas...")
-            sub_res = proposal_submitter.submit(project, proposal)
-            if sub_res.success:
-                self.log(f"   🚀 SUCESSO! Proposta despachada com sucesso no 99Freelas! ({project.title})")
+        # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo e Score >= mínimo (ex: 90%)
+        auto_cfg = db.get_auto_submit_config()
+        auto_enabled = bool(auto_cfg["enabled"])
+        auto_min_score = float(auto_cfg["min_score"])
+        if auto_enabled and eval_result.score >= auto_min_score:
+            self.log(
+                f"   ⚡ [AUTO-ENVIO ≥ {auto_min_score:.0f}%] Score {eval_result.score:.1f}/100 — "
+                f"Enviando proposta #{prop_id} diretamente no 99Freelas..."
+            )
+            ok_auto, auto_msg = db.approve_proposal(prop_id, dispatch=True, auto_submitted=True)
+            if ok_auto:
+                self.log(f"   🚀 SUCESSO! {auto_msg}")
+                try:
+                    await telegram_notifier.send_auto_submitted_confirmation(
+                        project,
+                        proposal,
+                        prop_id=prop_id,
+                        score=eval_result.score,
+                        simulated=settings.PROPOSAL_DRY_RUN,
+                        min_score=auto_min_score,
+                    )
+                except Exception as e:
+                    self.log(f"   ⚠️ Aviso confirmação Telegram: {e}", level="warning")
+                return "approved"
             else:
-                self.log(f"   ⚠️ Aviso no envio: {sub_res.message}", level="warning")
+                self.log(
+                    f"   ⚠️ Auto-envio falhou ({auto_msg}). Mantida na fila para revisão manual.",
+                    level="warning",
+                )
 
-        # 6. Notificação Interativa via Telegram com Botões Inline (Card 9.1 & 9.2)
+        # 6. Notificação Interativa via Telegram com Botões Inline (Score < mínimo ou fallback)
         try:
             await telegram_notifier.send_proposal_alert(
                 project,
@@ -397,7 +422,7 @@ class FreelasMonitor:
         self.log("=" * 65)
         self.log(" 🤖 MONITOR 24H RESILIENTE DO 99FREELAS EM EXECUÇÃO")
         self.log(f" ⏱️ Intervalo de Varredura: a cada {self.check_interval_seconds} segundos")
-        self.log(f" 🔌 Conexões Usadas Hoje: {db.get_today_connections_used()} / {settings.MAX_CONNECTIONS_PER_DAY}")
+        self.log(f" 🔌 Conexões Usadas Hoje: {db.get_today_connections_used()} / {db.get_max_connections_per_day()}")
         self.log("=" * 65)
 
         cycle = 1
