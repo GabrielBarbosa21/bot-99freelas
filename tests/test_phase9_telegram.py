@@ -52,7 +52,9 @@ class TestTelegramCopilotLogic(unittest.TestCase):
 
     def test_auto_pair_on_first_start_and_block_stranger(self):
         sent_msgs = []
-        with patch.object(self.tg, "send_message_sync", side_effect=lambda text, **kw: sent_msgs.append((text, kw)) or True):
+        with patch.dict("os.environ", {"TELEGRAM_CHAT_ID": ""}, clear=False), \
+             patch.object(settings, "TELEGRAM_CHAT_ID", ""), \
+             patch.object(self.tg, "send_message_sync", side_effect=lambda text, **kw: sent_msgs.append((text, kw)) or True):
             res1 = self.tg.handle_webhook_update({
                 "message": {"chat": {"id": 777888}, "text": "/start"}
             })
@@ -127,6 +129,80 @@ class TestTelegramCopilotLogic(unittest.TestCase):
                 self.assertEqual(len(db.get_pending_proposals()), 0)
         finally:
             settings.PROPOSAL_DRY_RUN = orig_dry
+
+    def test_clean_telegram_pagination_and_no_rejected_scan_spam(self):
+        self.tg.save_config({"chat_id": "777888"})
+
+        # 1. Varredura sem projetos aprovados NÃO deve poluir o Telegram
+        with patch.object(self.tg, "send_message_sync", return_value=True) as mock_send:
+            sent_zero = self.tg.send_scan_activity_alert({"new_found": 4, "approved_count": 0, "rejected_count": 4})
+            self.assertFalse(sent_zero)
+            mock_send.assert_not_called()
+
+            sent_ok = self.tg.send_scan_activity_alert({"new_found": 4, "approved_count": 1, "rejected_count": 3, "total_found": 20})
+            self.assertTrue(sent_ok)
+            mock_send.assert_called_once()
+
+        # 2. /fila envia 1 mensagem paginada em vez de flood de várias mensagens
+        db.record_proposal("9001", 300.0, 2, "Proposta A", status="pending_approval")
+        db.record_proposal("9001", 400.0, 3, "Proposta B", status="pending_approval")
+        sent_fila = []
+        edited = []
+        with patch.object(self.tg, "send_message_sync", side_effect=lambda text, **kw: sent_fila.append((text, kw)) or True), \
+             patch.object(self.tg, "edit_message_text", side_effect=lambda cid, mid, text, **kw: edited.append((mid, text, kw)) or True), \
+             patch.object(self.tg, "answer_callback_query", return_value=True):
+            self.tg.handle_webhook_update({"message": {"chat": {"id": 777888}, "text": "/fila"}})
+            self.assertEqual(len(sent_fila), 1)
+            self.assertIn("1/2", sent_fila[0][0])
+            self.assertIn("fila:1", json.dumps(sent_fila[0][1]))
+
+            # Navegar para próxima proposta edita a mesma mensagem in-place
+            r_next = self.tg.handle_webhook_update({
+                "callback_query": {
+                    "id": "cq-fila-1",
+                    "data": "fila:1",
+                    "message": {"message_id": 77, "chat": {"id": 777888}},
+                }
+            })
+            self.assertEqual(r_next["index"], 1)
+            self.assertEqual(len(edited), 1)
+            self.assertIn("2/2", edited[0][1])
+
+            # Abrir detalhe de projeto no feed edita in-place
+            r_pv = self.tg.handle_webhook_update({
+                "callback_query": {
+                    "id": "cq-pv",
+                    "data": "projview:9001:0",
+                    "message": {"message_id": 78, "chat": {"id": 777888}},
+                }
+            })
+            self.assertEqual(r_pv["project_id"], "9001")
+            self.assertEqual(edited[-1][0], 78)
+            self.assertIn("Bot Python para Automação", edited[-1][1])
+
+            # Abrir detalhe de conversa edita in-place
+            db._data["chat_conversations"] = {
+                "30001": {
+                    "conversation_id": "30001",
+                    "sender_name": "Marcos",
+                    "project_title": "Dashboard React",
+                    "last_text": "Oi, consegue fazer até sexta?",
+                    "sent_by_me": False,
+                    "read": False,
+                    "timestamp_ms": 1796268000000,
+                }
+            }
+            with patch("bot_99freelas.chat.monitor.chat_monitor.client.get_conversation_messages", return_value=[]):
+                r_cv = self.tg.handle_webhook_update({
+                    "callback_query": {
+                        "id": "cq-cv",
+                        "data": "chatview:30001:0",
+                        "message": {"message_id": 79, "chat": {"id": 777888}},
+                    }
+                })
+            self.assertEqual(r_cv["conversation_id"], "30001")
+            self.assertEqual(edited[-1][0], 79)
+            self.assertIn("Marcos", edited[-1][1])
 
 
 class TestTelegramHttpWebhookAndConfig(unittest.TestCase):

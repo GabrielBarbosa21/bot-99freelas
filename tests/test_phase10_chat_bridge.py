@@ -238,6 +238,32 @@ class TestChatHttpEndpoints(unittest.TestCase):
                 res2 = json.loads(r2.read().decode("utf-8"))
             self.assertTrue(res2["success"])
 
+    def test_chat_messages_thread_endpoint_and_clean_inbox_ui(self):
+        fake_hist = [
+            {"id": "m2", "sender_name": "Você", "text": "Entrego em 2 dias!", "is_from_me": True, "timestamp_ms": 1796268100000},
+            {"id": "m1", "sender_name": "Camilla", "text": "Qual o prazo?", "is_from_me": False, "timestamp_ms": 1796268000000},
+        ]
+        with patch.object(chat_monitor.client, "get_conversation_messages", return_value=fake_hist):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/chat/messages?conversation_id=20002",
+                headers={"Cookie": self.headers["Cookie"]},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(data["conversation"]["conversation_id"], "20002")
+        self.assertEqual([m["id"] for m in data["messages"]], ["m1", "m2"])
+
+        # Verifica HTML do inbox 2 colunas no dashboard
+        req_html = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/",
+            headers={"Cookie": self.headers["Cookie"]},
+        )
+        with urllib.request.urlopen(req_html, timeout=10) as resp_html:
+            html_body = resp_html.read().decode("utf-8")
+        self.assertIn("chat-thread-messages", html_body)
+        self.assertIn("chat-composer-input", html_body)
+        self.assertIn("chat-playground-panel", html_body)
+
 
 if __name__ == "__main__":
     unittest.main()

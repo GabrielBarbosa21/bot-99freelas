@@ -343,54 +343,112 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
         </section>
 
-        <!-- ABA 5: CHAT REAL DO 99FREELAS + PLAYGROUND IA (Card 10.1) -->
-        <section id="tab-chat" class="tab-content hidden space-y-6">
-            <!-- Caixa de Conversas Reais do 99Freelas -->
-            <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                        <h2 class="text-sm font-bold text-white">💬 Conversas Reais no 99Freelas</h2>
-                        <p class="text-xs text-slate-400">Acompanhe mensagens de clientes em tempo real, gere sugestões com Gemini e responda direto daqui ou pelo Telegram.</p>
-                    </div>
-                    <button id="btn-sync-chat" onclick="syncFreelasChat()" class="text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition shadow">
-                        🔄 Sincronizar Chat 99F
-                    </button>
+        <!-- ABA 5: CHAT REAL DO 99FREELAS (INBOX 2 COLUNAS) + PLAYGROUND IA -->
+        <section id="tab-chat" class="tab-content hidden space-y-4">
+            <!-- Barra superior compacta -->
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div class="flex items-center gap-2.5">
+                    <h2 class="text-sm font-bold text-white">💬 Caixa de Entrada 99Freelas</h2>
+                    <span id="chat-inbox-stats" class="text-[11px] text-slate-400 bg-slate-900 border border-slate-800 px-2.5 py-0.5 rounded-full">0 conversas</span>
                 </div>
-
-                <div id="real-chat-list" class="space-y-3">
-                    <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">
-                        Clique em <strong>🔄 Sincronizar Chat 99F</strong> para carregar suas conversas do 99Freelas.
-                    </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="toggleChatPlayground()" id="btn-toggle-playground" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium px-3 py-1.5 rounded-lg border border-slate-700 transition">
+                        🧪 Simulador IA
+                    </button>
+                    <button id="btn-sync-chat" onclick="syncFreelasChat()" class="text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition shadow">
+                        🔄 Sincronizar
+                    </button>
                 </div>
             </div>
 
-            <!-- Simulador / Playground IA -->
-            <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
-                <div>
-                    <h2 class="text-sm font-bold text-white">🧪 Simulador de Respostas IA (Playground)</h2>
-                    <p class="text-xs text-slate-400">Simule uma mensagem de cliente para testar a resposta consultiva e defesa de escopo.</p>
-                </div>
-
-                <div class="space-y-2">
-                    <textarea id="ai-chat-input" rows="3" class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500" placeholder="Ex: Você faz um teste grátis antes de fecharmos?"></textarea>
-                    
-                    <div class="flex flex-wrap gap-1.5">
-                        <button onclick="fillChatMessage('Você faz um teste grátis para eu ver seu código?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-400 px-2 py-0.5 rounded">Teste Grátis</button>
-                        <button onclick="fillChatMessage('Consegue dar um desconto no valor da proposta?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-400 px-2 py-0.5 rounded">Desconto</button>
-                        <button onclick="fillChatMessage('Como funciona sua garantia de entrega?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-400 px-2 py-0.5 rounded">Garantia</button>
+            <!-- Simulador / Playground IA (Oculto por padrão para não poluir o chat) -->
+            <div id="chat-playground-panel" class="hidden bg-slate-900/90 border border-purple-900/40 rounded-xl p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h3 class="text-xs font-bold text-purple-200">🧪 Simulador de Respostas IA (Playground)</h3>
+                        <p class="text-[11px] text-slate-400">Teste objeções de clientes sem enviar nada no 99Freelas.</p>
                     </div>
+                    <button onclick="toggleChatPlayground()" class="text-xs text-slate-400 hover:text-white px-2 py-1">✕ Fechar</button>
                 </div>
-
-                <button onclick="sendTestChatMessage()" id="btn-send-test-chat" class="w-full bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs py-2 rounded-lg transition shadow">
-                    ✨ Gerar Resposta Consultiva com IA
-                </button>
-
-                <div id="ai-chat-response-box" class="hidden bg-slate-950 border border-purple-900/40 rounded-xl p-4 space-y-2">
+                <div class="flex flex-wrap gap-1.5">
+                    <button onclick="fillChatMessage('Você faz um teste grátis para eu ver seu código?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-0.5 rounded">Teste Grátis</button>
+                    <button onclick="fillChatMessage('Consegue dar um desconto no valor da proposta?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-0.5 rounded">Desconto</button>
+                    <button onclick="fillChatMessage('Como funciona sua garantia de entrega?')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-0.5 rounded">Garantia</button>
+                </div>
+                <div class="flex gap-2">
+                    <textarea id="ai-chat-input" rows="2" class="flex-1 bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500" placeholder="Ex: Você faz um teste grátis antes de fecharmos?"></textarea>
+                    <button onclick="sendTestChatMessage()" id="btn-send-test-chat" class="bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs px-4 rounded-lg transition shadow shrink-0">
+                        ✨ Simular
+                    </button>
+                </div>
+                <div id="ai-chat-response-box" class="hidden bg-slate-950 border border-purple-900/40 rounded-lg p-3 space-y-1.5">
                     <div class="flex items-center justify-between">
                         <span class="text-[11px] font-semibold text-purple-300">Resposta Sugerida:</span>
                         <span id="ai-response-badge" class="bg-purple-500/20 text-purple-300 text-[10px] px-2 py-0.5 rounded font-mono">Gemini IA</span>
                     </div>
                     <div id="ai-chat-response-text" class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap"></div>
+                </div>
+            </div>
+
+            <!-- Inbox Master-Detail 2 Colunas -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 h-[580px] shadow-lg">
+                <!-- Coluna Esquerda: Lista Compacta de Conversas -->
+                <div class="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col min-h-0">
+                    <div class="p-3 border-b border-slate-800 space-y-2 bg-slate-900/95">
+                        <input id="chat-search-input" type="text" oninput="renderRealConversations()" placeholder="🔍 Buscar cliente ou projeto..."
+                            class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+                        <div class="flex items-center gap-1.5">
+                            <button onclick="setChatFilter('all')" id="chat-flt-all" class="chat-flt-btn flex-1 text-[11px] font-medium py-1 rounded-md bg-sky-600 text-white transition">Todas</button>
+                            <button onclick="setChatFilter('unread')" id="chat-flt-unread" class="chat-flt-btn flex-1 text-[11px] font-medium py-1 rounded-md bg-slate-800 text-slate-400 hover:text-white transition">Não lidas</button>
+                            <button onclick="setChatFilter('client')" id="chat-flt-client" class="chat-flt-btn flex-1 text-[11px] font-medium py-1 rounded-md bg-slate-800 text-slate-400 hover:text-white transition">Cliente</button>
+                        </div>
+                    </div>
+                    <div id="real-chat-list" class="flex-1 overflow-y-auto divide-y divide-slate-800/60">
+                        <div class="p-6 text-center text-slate-500 text-xs">
+                            Clique em <strong>🔄 Sincronizar</strong> para carregar suas conversas.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Coluna Direita: Thread de Mensagens + Barra de Resposta Fixa -->
+                <div class="lg:col-span-8 flex flex-col min-h-0 bg-slate-950/60">
+                    <!-- Header da conversa ativa -->
+                    <div id="chat-thread-header" class="px-4 py-3 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold text-slate-300 truncate">Nenhuma conversa selecionada</div>
+                            <div class="text-[11px] text-slate-500 truncate">Escolha uma conversa na lista ao lado</div>
+                        </div>
+                    </div>
+
+                    <!-- Área de bolhas cronológicas -->
+                    <div id="chat-thread-messages" class="flex-1 overflow-y-auto p-4 space-y-3">
+                        <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-2 px-6">
+                            <div class="text-2xl opacity-50">💬</div>
+                            <p class="text-xs">Selecione uma conversa à esquerda para ver o histórico limpo em bolhas e responder sem poluição.</p>
+                        </div>
+                    </div>
+
+                    <!-- Barra fixa inferior de resposta -->
+                    <div id="chat-composer-bar" class="border-t border-slate-800 p-3 bg-slate-900/95 space-y-2">
+                        <textarea id="chat-composer-input" rows="2" disabled
+                            oninput="saveActiveChatDraft()"
+                            onkeydown="handleChatComposerKey(event)"
+                            placeholder="Selecione uma conversa para responder..."
+                            class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none disabled:opacity-50"></textarea>
+                        <div class="flex items-center justify-between gap-2">
+                            <button id="btn-chat-suggest" onclick="suggestActiveChatReply()" disabled
+                                class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 disabled:opacity-40 text-purple-200 border border-purple-500/30 px-3 py-1.5 rounded-lg font-medium transition">
+                                ✨ Sugerir com Gemini
+                            </button>
+                            <div class="flex items-center gap-2">
+                                <span class="hidden sm:inline text-[10px] text-slate-500">Ctrl+Enter envia</span>
+                                <button id="btn-chat-send" onclick="sendActiveChatReply()" disabled
+                                    class="text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold px-4 py-1.5 rounded-lg transition shadow">
+                                    📤 Enviar
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </section>
@@ -971,10 +1029,63 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        let allConversations = [];
+        let activeConversationId = null;
+        let chatFilterMode = 'all';
+        const chatDrafts = {};
+        const chatThreadCache = {};
+
+        function toggleChatPlayground() {
+            const panel = document.getElementById('chat-playground-panel');
+            if (!panel) return;
+            panel.classList.toggle('hidden');
+        }
+
+        function setChatFilter(mode) {
+            chatFilterMode = mode;
+            ['all', 'unread', 'client'].forEach(m => {
+                const btn = document.getElementById('chat-flt-' + m);
+                if (!btn) return;
+                if (m === mode) {
+                    btn.className = 'chat-flt-btn flex-1 text-[11px] font-medium py-1 rounded-md bg-sky-600 text-white transition';
+                } else {
+                    btn.className = 'chat-flt-btn flex-1 text-[11px] font-medium py-1 rounded-md bg-slate-800 text-slate-400 hover:text-white transition';
+                }
+            });
+            renderRealConversations();
+        }
+
+        function formatChatTime(tsMs) {
+            if (!tsMs) return '';
+            try {
+                const d = new Date(Number(tsMs));
+                if (isNaN(d.getTime())) return '';
+                const now = new Date();
+                const sameDay = d.toDateString() === now.toDateString();
+                if (sameDay) {
+                    return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                }
+                return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' +
+                       d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+            } catch (_) {
+                return '';
+            }
+        }
+
+        function getInitials(name) {
+            const parts = String(name || 'CL').trim().split(/\s+/).filter(Boolean);
+            if (!parts.length) return 'CL';
+            return (parts[0][0] + (parts[1] ? parts[1][0] : (parts[0][1] || ''))).toUpperCase();
+        }
+
         async function fetchRealConversations() {
             try {
                 const convs = await fetch('/api/chat/conversations').then(r => r.json());
-                renderRealConversations(convs || []);
+                allConversations = Array.isArray(convs) ? convs : [];
+                renderRealConversations();
+                if (!activeConversationId && allConversations.length > 0) {
+                    selectConversation(String(allConversations[0].conversation_id || ''));
+                }
             } catch (e) {
                 console.error("Erro ao carregar conversas:", e);
             }
@@ -986,93 +1097,269 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             showToast('🔄 Buscando conversas recentes no 99Freelas...', 'info');
             try {
                 const res = await fetch('/api/chat/sync', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }).then(r => r.json());
-                renderRealConversations(res.conversations || []);
+                allConversations = Array.isArray(res.conversations) ? res.conversations : [];
+                renderRealConversations();
+                if (activeConversationId) {
+                    await loadConversationThread(activeConversationId, true);
+                } else if (allConversations.length > 0) {
+                    await selectConversation(String(allConversations[0].conversation_id || ''));
+                }
                 showToast(res.message || 'Chat sincronizado!', 'success');
             } catch (e) {
                 showToast('Erro ao sincronizar chat: ' + e.message, 'error');
             } finally {
-                if (btn) { btn.disabled = false; btn.textContent = '🔄 Sincronizar Chat 99F'; }
+                if (btn) { btn.disabled = false; btn.textContent = '🔄 Sincronizar'; }
             }
         }
 
-        function renderRealConversations(convs) {
+        function renderRealConversations(convsOverride) {
+            if (Array.isArray(convsOverride)) {
+                allConversations = convsOverride;
+            }
             const box = document.getElementById('real-chat-list');
             const badge = document.getElementById('tab-chat-badge');
-            if (badge) badge.textContent = convs.length;
+            const stats = document.getElementById('chat-inbox-stats');
+            const unreadCount = allConversations.filter(c => !c.read && !c.sent_by_me).length;
+
+            if (badge) badge.textContent = unreadCount > 0 ? `${unreadCount} 🔴` : String(allConversations.length);
+            if (stats) {
+                stats.textContent = unreadCount > 0
+                    ? `${allConversations.length} conversas • ${unreadCount} não lida(s)`
+                    : `${allConversations.length} conversas`;
+            }
             if (!box) return;
-            if (!convs.length) {
-                box.innerHTML = '<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">Nenhuma conversa carregada ainda. Clique em <strong>🔄 Sincronizar Chat 99F</strong>.</div>';
+
+            const q = (document.getElementById('chat-search-input')?.value || '').trim().toLowerCase();
+            const filtered = allConversations.filter(c => {
+                const isUnread = !c.read && !c.sent_by_me;
+                if (chatFilterMode === 'unread' && !isUnread) return false;
+                if (chatFilterMode === 'client' && c.sent_by_me) return false;
+                if (q) {
+                    const hay = `${c.sender_name || ''} ${c.project_title || ''} ${c.last_text || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            if (!filtered.length) {
+                box.innerHTML = '<div class="p-6 text-center text-slate-500 text-xs">Nenhuma conversa encontrada com esse filtro.</div>';
                 return;
             }
-            box.innerHTML = convs.slice(0, 15).map(c => {
-                const cid = escapeHtml(String(c.conversation_id || ''));
+
+            box.innerHTML = filtered.map(c => {
+                const cid = String(c.conversation_id || '');
+                const isActive = cid === activeConversationId;
                 const isUnread = !c.read && !c.sent_by_me;
-                const pill = isUnread
-                    ? '<span class="bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] px-2 py-0.5 rounded-full font-semibold">🔴 Nova do Cliente</span>'
-                    : (c.sent_by_me
-                        ? '<span class="bg-slate-800 text-slate-400 border border-slate-700 text-[10px] px-2 py-0.5 rounded-full">Você respondeu</span>'
-                        : '<span class="bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] px-2 py-0.5 rounded-full">Cliente</span>');
+                const initials = escapeHtml(getInitials(c.sender_name || 'Cliente'));
+                const timeStr = formatChatTime(c.timestamp_ms);
+                const prefix = c.sent_by_me ? 'Você: ' : '';
+                const snippet = String(c.last_text || '').replace(/\s+/g, ' ').trim();
+                const activeCls = isActive
+                    ? 'bg-indigo-600/15 border-l-2 border-l-indigo-400'
+                    : 'hover:bg-slate-800/60 border-l-2 border-l-transparent';
+
                 return `
-                    <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                        <div class="flex items-start justify-between flex-wrap gap-2">
-                            <div class="space-y-0.5">
-                                <div class="flex items-center flex-wrap gap-2">
-                                    ${pill}
-                                    <span class="font-semibold text-xs text-slate-100">${escapeHtml(c.project_title || 'Projeto 99Freelas')}</span>
-                                </div>
-                                <div class="text-[11px] text-slate-400">👤 ${escapeHtml(c.sender_name || 'Cliente')} • Conversa #${cid}</div>
-                            </div>
-                            <div class="flex items-center space-x-2">
-                                <button onclick="suggestChatReply('${cid}')" class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/30 px-2.5 py-1 rounded-lg transition">✨ Sugerir Gemini</button>
-                                <a href="${c.chat_url || '#'}" target="_blank" class="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium">Abrir ↗</a>
-                            </div>
+                    <button type="button" onclick="selectConversation('${escapeHtml(cid)}')"
+                        class="w-full text-left px-3 py-2.5 transition flex items-start gap-2.5 ${activeCls}">
+                        <div class="relative shrink-0 w-8 h-8 rounded-full ${isUnread ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40' : 'bg-slate-800 text-slate-300 border border-slate-700'} flex items-center justify-center text-[11px] font-bold mt-0.5">
+                            ${initials}
+                            ${isUnread ? '<span class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-slate-900"></span>' : ''}
                         </div>
-                        <div class="text-xs text-slate-300 bg-slate-900/80 border border-slate-800/80 rounded-lg p-2.5 whitespace-pre-wrap">${escapeHtml(c.last_text || '')}</div>
-                        <div class="flex items-center gap-2">
-                            <input type="text" id="chat-reply-input-${cid}" value="${escapeHtml(c.suggested_reply || '')}" placeholder="Digite sua resposta ou clique em ✨ Sugerir Gemini..."
-                                class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
-                            <button onclick="sendChatReply('${cid}')" class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3 py-1.5 rounded-lg transition">📤 Enviar</button>
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <span class="text-xs font-semibold ${isUnread ? 'text-white' : 'text-slate-200'} truncate">${escapeHtml(c.sender_name || 'Cliente')}</span>
+                                <span class="text-[10px] text-slate-500 shrink-0">${escapeHtml(timeStr)}</span>
+                            </div>
+                            <div class="text-[11px] text-sky-400/90 truncate">${escapeHtml(c.project_title || 'Projeto 99Freelas')}</div>
+                            <div class="text-[11px] ${isUnread ? 'text-slate-200 font-medium' : 'text-slate-400'} truncate">${escapeHtml(prefix + snippet)}</div>
                         </div>
-                    </div>
+                    </button>
                 `;
             }).join('');
         }
 
-        async function suggestChatReply(convId) {
+        function saveActiveChatDraft() {
+            if (!activeConversationId) return;
+            const inp = document.getElementById('chat-composer-input');
+            if (inp) chatDrafts[activeConversationId] = inp.value;
+        }
+
+        function handleChatComposerKey(ev) {
+            if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+                ev.preventDefault();
+                sendActiveChatReply();
+            }
+        }
+
+        async function selectConversation(convId) {
+            if (!convId) return;
+            activeConversationId = String(convId);
+            renderRealConversations();
+
+            const conv = allConversations.find(c => String(c.conversation_id) === activeConversationId) || { conversation_id: activeConversationId };
+            renderChatHeader(conv);
+
+            // Habilita composer e restaura rascunho ou sugestão salva
+            const inp = document.getElementById('chat-composer-input');
+            const btnSuggest = document.getElementById('btn-chat-suggest');
+            const btnSend = document.getElementById('btn-chat-send');
+            if (inp) {
+                inp.disabled = false;
+                inp.placeholder = `Responder para ${conv.sender_name || 'Cliente'}...`;
+                inp.value = (chatDrafts[activeConversationId] !== undefined)
+                    ? chatDrafts[activeConversationId]
+                    : (conv.suggested_reply || '');
+            }
+            if (btnSuggest) btnSuggest.disabled = false;
+            if (btnSend) btnSend.disabled = false;
+
+            if (chatThreadCache[activeConversationId]) {
+                renderChatThread(chatThreadCache[activeConversationId]);
+            } else {
+                const msgBox = document.getElementById('chat-thread-messages');
+                if (msgBox) {
+                    msgBox.innerHTML = '<div class="h-full flex items-center justify-center text-xs text-slate-500">⏳ Carregando histórico da conversa...</div>';
+                }
+            }
+            await loadConversationThread(activeConversationId, false);
+        }
+
+        function renderChatHeader(conv) {
+            const header = document.getElementById('chat-thread-header');
+            if (!header) return;
+            const cid = escapeHtml(String(conv.conversation_id || ''));
+            const chatUrl = conv.chat_url || `https://www.99freelas.com.br/talk/${cid}`;
+            header.innerHTML = `
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-8 h-8 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 flex items-center justify-center text-[11px] font-bold shrink-0">
+                        ${escapeHtml(getInitials(conv.sender_name || 'Cliente'))}
+                    </div>
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold text-white truncate">${escapeHtml(conv.sender_name || 'Cliente')} <span class="text-[10px] font-normal text-slate-500">#${cid}</span></div>
+                        <div class="text-[11px] text-sky-400 truncate">${escapeHtml(conv.project_title || 'Projeto 99Freelas')}</div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" onclick="loadConversationThread('${cid}', true)" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 px-2.5 py-1 rounded-lg transition">🔄 Atualizar</button>
+                    <a href="${escapeHtml(chatUrl)}" target="_blank" class="text-[11px] bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/30 px-2.5 py-1 rounded-lg font-medium transition">99F ↗</a>
+                </div>
+            `;
+        }
+
+        async function loadConversationThread(convId, showFeedback) {
+            if (!convId) return;
+            try {
+                const data = await fetch('/api/chat/messages?conversation_id=' + encodeURIComponent(convId)).then(r => r.json());
+                const msgs = Array.isArray(data.messages) ? data.messages : [];
+                chatThreadCache[String(convId)] = msgs;
+                if (String(convId) === activeConversationId) {
+                    if (data.conversation && data.conversation.conversation_id) {
+                        renderChatHeader(data.conversation);
+                    }
+                    renderChatThread(msgs);
+                }
+                if (showFeedback) showToast('Histórico atualizado!', 'success');
+            } catch (e) {
+                console.error('Erro ao carregar thread:', e);
+                if (showFeedback) showToast('Erro ao carregar histórico: ' + e.message, 'error');
+            }
+        }
+
+        function renderChatThread(messages) {
+            const box = document.getElementById('chat-thread-messages');
+            if (!box) return;
+            if (!messages || !messages.length) {
+                box.innerHTML = '<div class="h-full flex items-center justify-center text-xs text-slate-500">Nenhuma mensagem nesta conversa ainda.</div>';
+                return;
+            }
+            box.innerHTML = messages.map(m => {
+                const mine = Boolean(m.is_from_me);
+                const t = formatChatTime(m.timestamp_ms);
+                const align = mine ? 'justify-end' : 'justify-start';
+                const bubbleCls = mine
+                    ? 'bg-indigo-600/90 text-white rounded-2xl rounded-br-sm border border-indigo-500/40'
+                    : 'bg-slate-900 text-slate-100 rounded-2xl rounded-bl-sm border border-slate-800';
+                const metaColor = mine ? 'text-indigo-200/80' : 'text-slate-400';
+                const senderLabel = mine ? 'Você' : (m.sender_name || 'Cliente');
+                return `
+                    <div class="flex ${align}">
+                        <div class="max-w-[82%] px-3.5 py-2.5 shadow-sm ${bubbleCls}">
+                            <div class="flex items-center justify-between gap-3 mb-1">
+                                <span class="text-[10px] font-semibold ${metaColor}">${escapeHtml(senderLabel)}</span>
+                                ${t ? `<span class="text-[10px] ${metaColor}">${escapeHtml(t)}</span>` : ''}
+                            </div>
+                            <div class="text-xs leading-relaxed whitespace-pre-wrap break-words">${escapeHtml(m.text || '')}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            box.scrollTop = box.scrollHeight;
+        }
+
+        async function suggestActiveChatReply() {
+            if (!activeConversationId) return;
+            const btn = document.getElementById('btn-chat-suggest');
+            if (btn) { btn.disabled = true; btn.textContent = '✨ Gerando...'; }
             showToast('✨ Gemini elaborando resposta consultiva...', 'info');
             try {
                 const res = await fetch('/api/chat/suggest', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({conversation_id: convId})
+                    body: JSON.stringify({conversation_id: activeConversationId})
                 }).then(r => r.json());
                 if (res.success) {
-                    const inp = document.getElementById('chat-reply-input-' + convId);
-                    if (inp) inp.value = res.reply;
+                    const inp = document.getElementById('chat-composer-input');
+                    if (inp) {
+                        inp.value = res.reply;
+                        chatDrafts[activeConversationId] = res.reply;
+                        inp.focus();
+                    }
                     showToast(res.used_gemini ? '✨ Resposta sugerida pelo Gemini!' : '🤖 Resposta sugerida (fallback).', 'success');
                 } else {
                     showToast(res.error || 'Erro ao gerar sugestão.', 'error');
                 }
             } catch (e) {
                 showToast('Erro: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '✨ Sugerir com Gemini'; }
             }
         }
 
-        async function sendChatReply(convId) {
-            const inp = document.getElementById('chat-reply-input-' + convId);
+        async function sendActiveChatReply() {
+            if (!activeConversationId) return;
+            const inp = document.getElementById('chat-composer-input');
             const text = (inp?.value || '').trim();
             if (!text) return showToast('Digite uma mensagem antes de enviar.', 'warning');
             if (!confirm('Confirmar envio desta mensagem no chat do 99Freelas?')) return;
+            const btn = document.getElementById('btn-chat-send');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Enviando...'; }
             try {
                 const res = await fetch('/api/chat/reply', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({conversation_id: convId, text: text})
+                    body: JSON.stringify({conversation_id: activeConversationId, text: text})
                 }).then(r => r.json());
                 showToast(res.message || (res.success ? 'Enviado!' : 'Erro ao enviar'), res.success ? 'success' : 'error');
-                if (res.success) fetchRealConversations();
+                if (res.success) {
+                    if (inp) inp.value = '';
+                    chatDrafts[activeConversationId] = '';
+                    const cached = chatThreadCache[activeConversationId] || [];
+                    cached.push({
+                        id: 'local-' + Date.now(),
+                        sender_name: 'Você',
+                        text: text,
+                        is_from_me: true,
+                        timestamp_ms: Date.now()
+                    });
+                    chatThreadCache[activeConversationId] = cached;
+                    renderChatThread(cached);
+                    await fetchRealConversations();
+                    await loadConversationThread(activeConversationId, false);
+                }
             } catch (e) {
                 showToast('Erro ao enviar mensagem: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '📤 Enviar'; }
             }
         }
 

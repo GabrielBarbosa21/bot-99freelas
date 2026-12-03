@@ -284,7 +284,12 @@ class TelegramNotifier:
         }
 
     @staticmethod
-    def proposal_keyboard(prop_id: Optional[int], project_url: str = "") -> Dict[str, Any]:
+    def proposal_keyboard(
+        prop_id: Optional[int],
+        project_url: str = "",
+        fila_index: Optional[int] = None,
+        fila_total: int = 0,
+    ) -> Dict[str, Any]:
         rows: List[List[Dict[str, Any]]] = []
         if prop_id:
             rows.append([
@@ -297,12 +302,17 @@ class TelegramNotifier:
                 {"text": "⚡ +Direta", "callback_data": f"regen:{prop_id}:direta"},
                 {"text": "🧠 +Técnica", "callback_data": f"regen:{prop_id}:tecnica"},
             ])
+        if fila_index is not None and fila_total > 1:
+            prev_idx = (fila_index - 1) % fila_total
+            next_idx = (fila_index + 1) % fila_total
             rows.append([
-                {"text": "❓ +Perguntas", "callback_data": f"regen:{prop_id}:perguntas"},
+                {"text": "◀ Anterior", "callback_data": f"fila:{prev_idx}"},
+                {"text": f"📋 {fila_index + 1}/{fila_total}", "callback_data": "noop"},
+                {"text": "Próxima ▶", "callback_data": f"fila:{next_idx}"},
             ])
         nav_row: List[Dict[str, Any]] = []
         if project_url:
-            nav_row.append({"text": "🔗 Abrir no 99Freelas", "url": project_url})
+            nav_row.append({"text": "🔗 Abrir 99F", "url": project_url})
         nav_row.append({"text": "🏠 Menu", "callback_data": "cmd:menu"})
         rows.append(nav_row)
         return {"inline_keyboard": rows}
@@ -321,28 +331,27 @@ class TelegramNotifier:
         score: float = 0.0,
         project_url: str = "",
         used_gemini: bool = False,
+        page_label: str = "",
     ) -> str:
         mode_tag = "🚀 LIVE" if not settings.PROPOSAL_DRY_RUN else "🧪 DRY-RUN"
-        ai_tag = "✨ Gemini IA" if used_gemini else "📝 Proposta"
+        ai_tag = "✨ Gemini" if used_gemini else "📝 Proposta"
         budget_str = (
-            f"R$ {budget_min:.0f} - R$ {budget_max:.0f}"
+            f"R$ {budget_min:.0f}-{budget_max:.0f}"
             if (budget_min and budget_max and budget_min != budget_max)
             else (f"R$ {(budget_min or budget_max):.0f}" if (budget_min or budget_max) else "A combinar")
         )
         preview = (proposal_text or "").strip()
-        if len(preview) > 2200:
-            preview = preview[:2200] + "\n... (veja completo no painel)"
+        if len(preview) > 1300:
+            preview = preview[:1300].rstrip() + "\n… (texto completo no painel)"
 
-        header = f"🔔 <b>PROPOSTA #{prop_id} PRONTA PARA APROVAÇÃO</b>" if prop_id else "🔔 <b>NOVA OPORTUNIDADE DETECTADA</b>"
+        page_suffix = f" ({page_label})" if page_label else ""
+        header = f"🔔 <b>PROPOSTA #{prop_id}{page_suffix}</b>" if prop_id else "🔔 <b>NOVA OPORTUNIDADE</b>"
         return (
-            f"{header}\n"
-            f"<i>{mode_tag} • {ai_tag} • Score {score:.0f}/100</i>\n\n"
+            f"{header} • <i>{mode_tag} • {ai_tag} • ⭐ {score:.0f}/100</i>\n\n"
             f"📌 <b>{_esc(title)}</b>\n"
-            f"👤 Cliente: {_esc(client_name)} | 👥 {proposals_count} prop. | 💰 {budget_str}\n"
-            f"💵 <b>Nossa oferta:</b> R$ {price:.2f} ({delivery_days} dia(s))\n\n"
-            f"<b>Texto da Proposta:</b>\n"
-            f"<pre>{_esc(preview)}</pre>\n\n"
-            f"👇 Toque em <b>Aprovar &amp; Enviar</b> para mandar direto no 99Freelas ou refine o tom com o Gemini:"
+            f"👤 {_esc(client_name)} | 👥 {proposals_count} prop. | 💰 {budget_str}\n"
+            f"💵 <b>Oferta:</b> R$ {price:.2f} ({delivery_days} dia(s))\n\n"
+            f"<pre>{_esc(preview)}</pre>"
         )
 
     # --- Alertas Proativos disparados pelo Monitor ---
@@ -376,28 +385,25 @@ class TelegramNotifier:
         return await self.send_message(msg, reply_markup=kb)
 
     def send_scan_activity_alert(self, summary: Dict[str, Any]) -> bool:
-        """Notifica no Telegram quando uma varredura descobre projetos novos (tempo real)."""
+        """Notifica no Telegram apenas quando uma varredura aprova oportunidades reais (evita poluição)."""
         cfg = self._load_config()
         if not self.enabled or not cfg.get("notify_scans", True):
             return False
         new_found = int(summary.get("new_found", 0))
-        if new_found <= 0:
-            return False
         approved = int(summary.get("approved_count", 0))
+        if new_found <= 0 or approved <= 0:
+            return False
         rejected = int(summary.get("rejected_count", 0))
         total = int(summary.get("total_found", 0))
         cycle = summary.get("cycle_label", "Varredura")
         msg = (
-            f"📡 <b>Atividade do Radar ({_esc(cycle)})</b>\n"
-            f"• Projetos lidos: <b>{total}</b> ({summary.get('urls_scanned', 0)} fontes)\n"
-            f"• Novos nesta rodada: <b>{new_found}</b> (✅ {approved} aprovados | ❌ {rejected} descartados)\n"
-            f"• Horário: {_esc(summary.get('timestamp', ''))}"
+            f"📡 <b>Radar ({_esc(cycle)})</b> — ✅ <b>{approved}</b> aprovado(s)\n"
+            f"<i>Lidos: {total} | Novos: {new_found} | Descartados: {rejected} • {_esc(summary.get('timestamp', ''))}</i>"
         )
         kb = {
             "inline_keyboard": [[
+                {"text": "📋 Abrir Fila", "callback_data": "cmd:fila"},
                 {"text": "📡 Ver Feed", "callback_data": "cmd:feed"},
-                {"text": "📋 Fila", "callback_data": "cmd:fila"},
-                {"text": "⚡ Buscar", "callback_data": "cmd:buscar"},
             ]]
         }
         return self.send_message_sync(msg, reply_markup=kb)
@@ -497,30 +503,42 @@ class TelegramNotifier:
         }
         return text, kb
 
-    def _build_feed_response(self) -> tuple[str, Dict[str, Any]]:
+    def _build_feed_response(self, page: int = 0) -> tuple[str, Dict[str, Any]]:
         projs = list(db._data.get("projects", {}).values())
         projs.reverse()
-        recent = projs[:5]
-        if not recent:
+        if not projs:
             return (
                 "📡 <b>Feed vazio no momento.</b>\nToque em <b>⚡ Buscar Agora</b> para varrer o 99Freelas!",
                 self.main_menu_keyboard(),
             )
-        lines = ["📡 <b>ÚLTIMOS 5 PROJETOS ENCONTRADOS</b>\n"]
+        per_page = 5
+        total_pages = max(1, (len(projs) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        start = page * per_page
+        slice_projs = projs[start : start + per_page]
+
+        lines = [f"📡 <b>FEED DE PROJETOS</b> <i>(Pág. {page + 1}/{total_pages} • {len(projs)} no total)</i>\n"]
         kb_rows: List[List[Dict[str, Any]]] = []
-        for idx, p in enumerate(recent, 1):
+        for idx, p in enumerate(slice_projs, start + 1):
             pid = str(p.get("id", ""))
             st_icon = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
             excl_tag = " ⭐Pro" if p.get("is_exclusive") else ""
-            reason = (p.get("reasons") or "").split(";")[0][:85]
+            short_title = (p.get("title") or "Projeto")[:44]
             lines.append(
-                f"{idx}. {st_icon}{excl_tag} <b>{_esc((p.get('title') or '')[:52])}</b>\n"
-                f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100 | <i>{_esc(reason)}</i>"
+                f"{idx}. {st_icon}{excl_tag} <b>{_esc(short_title)}</b>\n"
+                f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100"
             )
             kb_rows.append([
-                {"text": f"🤖 IA #{idx}", "callback_data": f"analyze:{pid}"},
-                {"text": f"✍️ Proposta #{idx}", "callback_data": f"propose:{pid}"},
-                {"text": f"🔗 #{idx}", "url": p.get("url") or "https://www.99freelas.com.br/projects"},
+                {"text": f"{idx}. {st_icon} {short_title[:36]}", "callback_data": f"projview:{pid}:{page}"},
+            ])
+
+        if total_pages > 1:
+            prev_p = (page - 1) % total_pages
+            next_p = (page + 1) % total_pages
+            kb_rows.append([
+                {"text": "◀ Anterior", "callback_data": f"feedpage:{prev_p}"},
+                {"text": f"{page + 1}/{total_pages}", "callback_data": "noop"},
+                {"text": "Próxima ▶", "callback_data": f"feedpage:{next_p}"},
             ])
         kb_rows.append([
             {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
@@ -528,7 +546,45 @@ class TelegramNotifier:
         ])
         return "\n".join(lines), {"inline_keyboard": kb_rows}
 
-    def _build_chat_response(self) -> tuple[str, Dict[str, Any]]:
+    def _build_project_detail_response(self, proj_id: str, back_page: int = 0) -> tuple[str, Dict[str, Any]]:
+        p = db.get_project(proj_id)
+        if not p:
+            return "❌ Projeto não encontrado.", self.main_menu_keyboard()
+        st_icon = "✅ Aprovado" if p.get("status") in ("approved", "proposal_sent") else "❌ Descartado"
+        excl_tag = " • ⭐ Exclusivo Pro" if p.get("is_exclusive") else ""
+        bmin, bmax = p.get("budget_min"), p.get("budget_max")
+        budget_str = (
+            f"R$ {bmin:.0f}-{bmax:.0f}"
+            if (bmin and bmax and bmin != bmax)
+            else (f"R$ {(bmin or bmax):.0f}" if (bmin or bmax) else "A combinar")
+        )
+        desc = (p.get("description") or "").strip()
+        if len(desc) > 600:
+            desc = desc[:600].rstrip() + "…"
+        reason = (p.get("reasons") or "").split(";")[0][:120]
+        url = p.get("url") or f"https://www.99freelas.com.br/project/{proj_id}"
+        text = (
+            f"📌 <b>{_esc(p.get('title') or 'Projeto 99Freelas')}</b>\n"
+            f"<i>{st_icon}{excl_tag} • ⭐ {float(p.get('score') or 0):.0f}/100</i>\n\n"
+            f"👤 {_esc(p.get('client_name') or 'Cliente')} | 👥 {p.get('proposals_count', 0)} prop. | 💰 {budget_str}\n"
+            + (f"🎯 Motivo: <i>{_esc(reason)}</i>\n\n" if reason else "\n")
+            + f"{_esc(desc)}"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🤖 Analisar IA", "callback_data": f"analyze:{proj_id}"},
+                    {"text": "✍️ Gerar Proposta", "callback_data": f"propose:{proj_id}"},
+                ],
+                [
+                    {"text": "🔗 Abrir 99F", "url": url},
+                    {"text": "◀ Voltar ao Feed", "callback_data": f"feedpage:{back_page}"},
+                ],
+            ]
+        }
+        return text, kb
+
+    def _build_chat_response(self, page: int = 0) -> tuple[str, Dict[str, Any]]:
         import asyncio
         from bot_99freelas.chat.monitor import chat_monitor
 
@@ -540,33 +596,96 @@ class TelegramNotifier:
             except Exception:
                 pass
 
-        recent = convs[:5]
-        if not recent:
+        if not convs:
             return (
                 "💬 <b>Nenhuma conversa encontrada no 99Freelas ainda.</b>\nQuando clientes responderem suas propostas, elas aparecerão aqui em tempo real!",
                 self.main_menu_keyboard(),
             )
 
-        lines = ["💬 <b>CONVERSAS RECENTES NO 99FREELAS</b>\n"]
+        per_page = 5
+        total_pages = max(1, (len(convs) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        start = page * per_page
+        slice_convs = convs[start : start + per_page]
+
+        unread_total = sum(1 for c in convs if not c.get("read") and not c.get("sent_by_me"))
+        unread_hdr = f" • 🔴 {unread_total} não lida(s)" if unread_total else ""
+        lines = [f"💬 <b>CONVERSAS 99FREELAS</b> <i>(Pág. {page + 1}/{total_pages}{unread_hdr})</i>\n"]
         kb_rows: List[List[Dict[str, Any]]] = []
-        for idx, c in enumerate(recent, 1):
+        for idx, c in enumerate(slice_convs, start + 1):
             cid = str(c.get("conversation_id", ""))
             who = "Você" if c.get("sent_by_me") else (c.get("sender_name") or "Cliente")
             unread = "🔴 " if (not c.get("read") and not c.get("sent_by_me")) else ""
-            snippet = (c.get("last_text") or "")[:95]
+            snippet = (c.get("last_text") or "").replace("\n", " ").strip()[:65]
+            sender = (c.get("sender_name") or "Cliente")[:22]
+            proj_t = (c.get("project_title") or "Conversa")[:34]
             lines.append(
-                f"{idx}. {unread}<b>{_esc((c.get('project_title') or 'Conversa')[:52])}</b>\n"
-                f"   👤 {_esc(c.get('sender_name') or 'Cliente')} | ID: <code>{_esc(cid)}</code>\n"
+                f"{idx}. {unread}<b>{_esc(sender)}</b> — {_esc(proj_t)}\n"
                 f"   <i>{_esc(who)}: {_esc(snippet)}</i>"
             )
+            btn_label = f"{idx}. {unread}{sender} — {proj_t}"[:42]
             kb_rows.append([
-                {"text": f"✨ Responder IA #{idx}", "callback_data": f"chat_regen:{cid}"},
-                {"text": f"🔗 Abrir #{idx}", "url": c.get("chat_url") or f"https://www.99freelas.com.br/talk/{cid}"},
+                {"text": btn_label, "callback_data": f"chatview:{cid}:{page}"},
             ])
 
-        lines.append("\n💡 Para responder manualmente: <code>/r &lt;id&gt; sua mensagem</code>")
+        if total_pages > 1:
+            prev_p = (page - 1) % total_pages
+            next_p = (page + 1) % total_pages
+            kb_rows.append([
+                {"text": "◀ Anterior", "callback_data": f"chatpage:{prev_p}"},
+                {"text": f"{page + 1}/{total_pages}", "callback_data": "noop"},
+                {"text": "Próxima ▶", "callback_data": f"chatpage:{next_p}"},
+            ])
         kb_rows.append([
-            {"text": "🔄 Atualizar Chat", "callback_data": "cmd:chat"},
+            {"text": "🔄 Atualizar", "callback_data": f"chatpage:{page}"},
+            {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+        ])
+        return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+    def _build_chat_detail_response(self, conv_id: str, back_page: int = 0) -> tuple[str, Dict[str, Any]]:
+        """Mostra o histórico recente de uma única conversa com botões de ação no mesmo card."""
+        from bot_99freelas.chat.monitor import chat_monitor
+
+        thread = chat_monitor.get_conversation_thread(conv_id, limit=6)
+        conv = thread.get("conversation") or {}
+        msgs = thread.get("messages") or []
+        chat_url = conv.get("chat_url") or f"https://www.99freelas.com.br/talk/{conv_id}"
+        sender_name = conv.get("sender_name") or "Cliente"
+        proj_title = conv.get("project_title") or f"Conversa #{conv_id}"
+
+        lines = [
+            f"💬 <b>{_esc(sender_name)}</b> <i>(#{_esc(conv_id)})</i>",
+            f"📌 {_esc(proj_title)}\n",
+        ]
+        if not msgs:
+            lines.append("<i>Nenhuma mensagem carregada ainda.</i>")
+        else:
+            for m in msgs[-5:]:
+                prefix = "🙋 <b>Você:</b>" if m.get("is_from_me") else f"👤 <b>{_esc(m.get('sender_name') or sender_name)}:</b>"
+                body = (m.get("text") or "").strip()
+                if len(body) > 300:
+                    body = body[:300].rstrip() + "…"
+                lines.append(f"{prefix} {_esc(body)}")
+
+        suggested = (conv.get("suggested_reply") or "").strip()
+        if suggested:
+            lines.append(f"\n💡 <b>Sugestão pronta:</b>\n<pre>{_esc(suggested[:900])}</pre>")
+
+        lines.append(f"\n✏️ Responder manual: <code>/r {_esc(conv_id)} sua mensagem</code>")
+
+        kb_rows: List[List[Dict[str, Any]]] = []
+        if suggested:
+            kb_rows.append([
+                {"text": "📤 Enviar Resposta IA", "callback_data": f"chat_send:{conv_id}"},
+                {"text": "✨ Reescrever IA", "callback_data": f"chat_regen:{conv_id}:{back_page}"},
+            ])
+        else:
+            kb_rows.append([
+                {"text": "✨ Sugerir Resposta IA", "callback_data": f"chat_regen:{conv_id}:{back_page}"},
+            ])
+        kb_rows.append([
+            {"text": "🔗 Abrir 99F", "url": chat_url},
+            {"text": "◀ Conversas", "callback_data": f"chatpage:{back_page}"},
             {"text": "🏠 Menu", "callback_data": "cmd:menu"},
         ])
         return "\n".join(lines), {"inline_keyboard": kb_rows}
@@ -581,22 +700,21 @@ class TelegramNotifier:
                 "📈 <b>Nenhuma proposta encontrada em /my-proposals no 99Freelas.</b>",
                 self.main_menu_keyboard(),
             )
-        lines = ["📈 <b>MINHAS PROPOSTAS NO 99FREELAS (AO VIVO)</b>\n"]
+        lines = [f"📈 <b>MINHAS PROPOSTAS NO 99FREELAS</b> <i>({len(items)} enviadas)</i>\n"]
         kb_rows: List[List[Dict[str, Any]]] = []
         for idx, it in enumerate(items[:6], 1):
             st = it.get("status_label", "?")
             low = st.lower()
             ic = "🎉" if any(k in low for k in ("aceit", "andamento")) else ("❌" if any(k in low for k in ("rejeit", "recus", "cancel")) else "⏳")
+            title = (it.get("project_title") or "")[:44]
+            url = it.get("project_url") or "https://www.99freelas.com.br/my-proposals"
             lines.append(
-                f"{idx}. {ic} <b>{_esc((it.get('project_title') or '')[:50])}</b>\n"
-                f"   Status: <b>{_esc(st)}</b> | 💰 R$ {float(it.get('offer_value') or 0):.2f} | 📅 {_esc(it.get('sent_date') or '-')}"
+                f"{idx}. {ic} <a href=\"{_esc(url)}\"><b>{_esc(title)}</b></a>\n"
+                f"   <b>{_esc(st)}</b> | 💰 R$ {float(it.get('offer_value') or 0):.2f} | 📅 {_esc(it.get('sent_date') or '-')}"
             )
-            row = [{"text": f"🔗 Projeto #{idx}", "url": it.get("project_url") or "https://www.99freelas.com.br/my-proposals"}]
-            if it.get("chat_url"):
-                row.append({"text": f"💬 Chat #{idx}", "url": it["chat_url"]})
-            kb_rows.append(row)
         kb_rows.append([
             {"text": "🔄 Atualizar", "callback_data": "cmd:propostas"},
+            {"text": "🔗 Ver Todas no 99F", "url": "https://www.99freelas.com.br/my-proposals"},
             {"text": "🏠 Menu", "callback_data": "cmd:menu"},
         ])
         return "\n".join(lines), {"inline_keyboard": kb_rows}
@@ -655,39 +773,51 @@ class TelegramNotifier:
         }
         return text, kb
 
-    def _send_fila(self, target_chat: str) -> None:
+    def _build_fila_response(self, index: int = 0) -> tuple[str, Dict[str, Any]]:
+        """Constrói 1 proposta por vez com navegação ◀ Anterior / Próxima ▶ (sem flood no Telegram)."""
         pending = db.get_pending_proposals()
         if not pending:
-            self.send_message_sync(
-                "📋 <b>Fila de Aprovação vazia!</b>\nNenhuma proposta aguardando revisão agora. Você pode abrir o <b>📡 Feed</b> e gerar uma proposta com IA para qualquer projeto.",
-                chat_id=target_chat,
-                reply_markup={
+            return (
+                "📋 <b>Fila de Aprovação vazia!</b>\nNenhuma proposta aguardando revisão agora. Você pode abrir o <b>📡 Feed</b> e gerar uma proposta com IA.",
+                {
                     "inline_keyboard": [[
                         {"text": "📡 Ver Feed", "callback_data": "cmd:feed"},
                         {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
                         {"text": "🏠 Menu", "callback_data": "cmd:menu"},
                     ]]
                 },
-                force=True,
             )
-            return
+        total = len(pending)
+        idx = max(0, min(index, total - 1))
+        p = pending[idx]
+        msg = self.format_proposal_message(
+            title=p.get("project_title", "Projeto 99Freelas"),
+            client_name=p.get("client_name", "Cliente"),
+            budget_min=p.get("budget_min"),
+            budget_max=p.get("budget_max"),
+            proposals_count=int(p.get("proposals_count", 0)),
+            price=float(p.get("price", 0.0)),
+            delivery_days=int(p.get("delivery_days", 2)),
+            proposal_text=p.get("proposal_text", ""),
+            prop_id=p.get("id"),
+            score=float(p.get("score", 0.0)),
+            project_url=p.get("project_url", ""),
+            page_label=f"{idx + 1}/{total}" if total > 1 else "",
+        )
+        kb = self.proposal_keyboard(
+            p.get("id"),
+            p.get("project_url", ""),
+            fila_index=idx,
+            fila_total=total,
+        )
+        return msg, kb
 
-        for p in pending[:5]:
-            msg = self.format_proposal_message(
-                title=p.get("project_title", "Projeto 99Freelas"),
-                client_name=p.get("client_name", "Cliente"),
-                budget_min=p.get("budget_min"),
-                budget_max=p.get("budget_max"),
-                proposals_count=int(p.get("proposals_count", 0)),
-                price=float(p.get("price", 0.0)),
-                delivery_days=int(p.get("delivery_days", 2)),
-                proposal_text=p.get("proposal_text", ""),
-                prop_id=p.get("id"),
-                score=float(p.get("score", 0.0)),
-                project_url=p.get("project_url", ""),
-            )
-            kb = self.proposal_keyboard(p.get("id"), p.get("project_url", ""))
-            self.send_message_sync(msg, chat_id=target_chat, reply_markup=kb, force=True)
+    def _send_fila(self, target_chat: str, index: int = 0, msg_id: Optional[int] = None) -> None:
+        text, kb = self._build_fila_response(index=index)
+        if msg_id:
+            self.edit_message_text(target_chat, msg_id, text, reply_markup=kb)
+        else:
+            self.send_message_sync(text, chat_id=target_chat, reply_markup=kb, force=True)
 
     # --- Processador Principal do Webhook (/api/webhook/telegram) ---
 
@@ -900,14 +1030,107 @@ class TelegramNotifier:
         return {"ok": True, "command": "ajuda"}
 
     def _handle_callback(self, cq_id: str, chat_id: str, msg_id: Optional[int], data: str) -> Dict[str, Any]:
+        # Indicador de página sem ação
+        if data == "noop":
+            if cq_id:
+                self.answer_callback_query(cq_id, "")
+            return {"ok": True, "callback": "noop"}
+
+        # Paginação in-place da Fila de Propostas (fila:<idx>)
+        if data.startswith("fila:"):
+            try:
+                idx = int(data.split(":", 1)[1])
+            except ValueError:
+                idx = 0
+            if cq_id:
+                self.answer_callback_query(cq_id, f"Proposta {idx + 1}")
+            self._send_fila(chat_id, index=idx, msg_id=msg_id)
+            return {"ok": True, "callback": data, "index": idx}
+
+        # Paginação in-place das Conversas (chatpage:<page>)
+        if data.startswith("chatpage:"):
+            try:
+                page = int(data.split(":", 1)[1])
+            except ValueError:
+                page = 0
+            if cq_id:
+                self.answer_callback_query(cq_id, f"Página {page + 1}")
+            text, kb = self._build_chat_response(page=page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "callback": data, "page": page}
+
+        # Visualizar 1 conversa específica no mesmo card (chatview:<conv_id>[:<page>])
+        if data.startswith("chatview:"):
+            parts_cv = data.split(":")
+            conv_id = parts_cv[1].strip()
+            back_page = int(parts_cv[2]) if len(parts_cv) > 2 and parts_cv[2].isdigit() else 0
+            if cq_id:
+                self.answer_callback_query(cq_id, f"Abrindo conversa #{conv_id}...")
+            text, kb = self._build_chat_detail_response(conv_id, back_page=back_page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "callback": data, "conversation_id": conv_id}
+
+        # Paginação in-place do Feed (feedpage:<page>)
+        if data.startswith("feedpage:"):
+            try:
+                page = int(data.split(":", 1)[1])
+            except ValueError:
+                page = 0
+            if cq_id:
+                self.answer_callback_query(cq_id, f"Feed pág. {page + 1}")
+            text, kb = self._build_feed_response(page=page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "callback": data, "page": page}
+
+        # Visualizar 1 projeto específico no mesmo card (projview:<proj_id>[:<page>])
+        if data.startswith("projview:"):
+            parts_pv = data.split(":")
+            proj_id = parts_pv[1].strip()
+            back_page = int(parts_pv[2]) if len(parts_pv) > 2 and parts_pv[2].isdigit() else 0
+            if cq_id:
+                self.answer_callback_query(cq_id, "Abrindo projeto...")
+            text, kb = self._build_project_detail_response(proj_id, back_page=back_page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "callback": data, "project_id": proj_id}
+
         # Navegação rápida cmd:*
         if data.startswith("cmd:"):
             sub = data.split(":", 1)[1]
             if cq_id:
                 self.answer_callback_query(cq_id, f"Carregando {sub}...")
             if sub == "fila":
-                self._send_fila(chat_id)
+                self._send_fila(chat_id, index=0, msg_id=msg_id)
             elif sub == "buscar":
+                if msg_id:
+                    self.edit_message_text(chat_id, msg_id, "⚡ <b>Varrendo oportunidades no 99Freelas...</b>")
+                    from bot_99freelas.crawler.controller import monitor_controller
+                    res = monitor_controller.trigger_scan_now()
+                    done_msg = f"{'✅' if res.get('success') else '⚠️'} <b>{_esc(res.get('message', 'Concluído'))}</b>"
+                    self.edit_message_text(
+                        chat_id,
+                        msg_id,
+                        done_msg,
+                        reply_markup={
+                            "inline_keyboard": [[
+                                {"text": "📡 Ver Feed", "callback_data": "cmd:feed"},
+                                {"text": "📋 Ver Fila", "callback_data": "cmd:fila"},
+                                {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                            ]]
+                        },
+                    )
+                    return {"ok": True, "callback": data}
                 return self._handle_command(chat_id, "/buscar")
             else:
                 builders = {
@@ -948,9 +1171,16 @@ class TelegramNotifier:
             ok, msg = db.approve_proposal(prop_id)
             if cq_id:
                 self.answer_callback_query(cq_id, "Enviada!" if ok else "Falha no envio", show_alert=not ok)
+            rem = len(db.get_pending_proposals())
             result_text = f"{'🚀' if ok else '❌'} <b>Proposta #{prop_id}</b>\n{_esc(msg)}"
+            next_kb = {
+                "inline_keyboard": [[
+                    {"text": f"📋 Próxima da Fila ({rem})", "callback_data": "fila:0"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ]]
+            } if rem > 0 else self.main_menu_keyboard()
             if msg_id and ok:
-                self.edit_message_text(chat_id, msg_id, result_text, reply_markup=self.main_menu_keyboard())
+                self.edit_message_text(chat_id, msg_id, result_text, reply_markup=next_kb)
             else:
                 self.send_message_sync(result_text, chat_id=chat_id, force=True)
             return {"ok": True, "action": "approve", "approved": ok}
@@ -961,9 +1191,16 @@ class TelegramNotifier:
             ok, msg = db.reject_proposal(prop_id, reason="Descartado via botão Telegram")
             if cq_id:
                 self.answer_callback_query(cq_id, "Descartada sem gastar conexão.")
+            rem = len(db.get_pending_proposals())
             result_text = f"🗑️ <b>Proposta #{prop_id}</b>\n{_esc(msg)}"
+            next_kb = {
+                "inline_keyboard": [[
+                    {"text": f"📋 Próxima da Fila ({rem})", "callback_data": "fila:0"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ]]
+            } if rem > 0 else self.main_menu_keyboard()
             if msg_id and ok:
-                self.edit_message_text(chat_id, msg_id, result_text, reply_markup=self.main_menu_keyboard())
+                self.edit_message_text(chat_id, msg_id, result_text, reply_markup=next_kb)
             else:
                 self.send_message_sync(result_text, chat_id=chat_id, force=True)
             return {"ok": True, "action": "reject", "rejected": ok}
@@ -1006,6 +1243,8 @@ class TelegramNotifier:
             )
             regen = ProposalGenerator(use_ai=True).generate(proj_obj, pricing=est, use_ai=True, style=style)
             db.update_proposal_text(prop_id, regen.text, price=cur_price)
+            pending = db.get_pending_proposals()
+            fila_idx = next((i for i, x in enumerate(pending) if x.get("id") == prop_id), None)
             new_msg = self.format_proposal_message(
                 title=proj_obj.title,
                 client_name=proj_obj.client.name,
@@ -1019,15 +1258,16 @@ class TelegramNotifier:
                 score=float(pinfo.get("score") or 0.0),
                 project_url=proj_obj.url,
                 used_gemini=regen.used_gemini,
+                page_label=f"{fila_idx + 1}/{len(pending)}" if (fila_idx is not None and len(pending) > 1) else "",
             )
-            kb = self.proposal_keyboard(prop_id, proj_obj.url)
+            kb = self.proposal_keyboard(prop_id, proj_obj.url, fila_index=fila_idx, fila_total=len(pending))
             if msg_id:
                 self.edit_message_text(chat_id, msg_id, new_msg, reply_markup=kb)
             else:
                 self.send_message_sync(new_msg, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "regen", "style": style}
 
-        # Analisar projeto do feed com Gemini
+        # Analisar projeto do feed com Gemini (edita in-place para evitar spam)
         if data.startswith("analyze:"):
             proj_id = data.split(":", 1)[1]
             if cq_id:
@@ -1065,15 +1305,24 @@ class TelegramNotifier:
                 + (f"• ⚠️ Riscos: {_esc(', '.join(ai.get('risks') or []))}\n" if ai.get("risks") else "")
             )
             kb = {
-                "inline_keyboard": [[
-                    {"text": "✍️ Gerar Proposta com IA", "callback_data": f"propose:{proj_id}"},
-                    {"text": "🔗 Abrir no 99Freelas", "url": proj_obj.url},
-                ]]
+                "inline_keyboard": [
+                    [
+                        {"text": "✍️ Gerar Proposta IA", "callback_data": f"propose:{proj_id}"},
+                        {"text": "🔗 Abrir 99F", "url": proj_obj.url},
+                    ],
+                    [
+                        {"text": "◀ Voltar ao Feed", "callback_data": "feedpage:0"},
+                        {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                    ],
+                ]
             }
-            self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, msg, reply_markup=kb)
+            else:
+                self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "analyze"}
 
-        # Gerar proposta com Gemini direto de um projeto do feed
+        # Gerar proposta com Gemini direto de um projeto do feed (edita in-place)
         if data.startswith("propose:"):
             proj_id = data.split(":", 1)[1]
             if cq_id:
@@ -1120,7 +1369,10 @@ class TelegramNotifier:
                 used_gemini=proposal.used_gemini,
             )
             kb = self.proposal_keyboard(prop_id, proj_obj.url)
-            self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, msg, reply_markup=kb)
+            else:
+                self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "propose", "proposal_id": prop_id}
 
         # Ajuste rápido de preço (-15% / +15%) direto no card da proposta no Telegram (Card 10.4)
@@ -1140,6 +1392,8 @@ class TelegramNotifier:
             if ok and msg_id:
                 proj_id = str(target.get("project_id", ""))
                 pinfo = db.get_project(proj_id) or {}
+                pending = db.get_pending_proposals()
+                fila_idx = next((i for i, x in enumerate(pending) if x.get("id") == prop_id), None)
                 updated_text = self.format_proposal_message(
                     title=pinfo.get("title") or "Projeto 99Freelas",
                     client_name=pinfo.get("client_name") or "Cliente",
@@ -1152,8 +1406,19 @@ class TelegramNotifier:
                     prop_id=prop_id,
                     score=float(pinfo.get("score") or 0.0),
                     project_url=pinfo.get("url") or "",
+                    page_label=f"{fila_idx + 1}/{len(pending)}" if (fila_idx is not None and len(pending) > 1) else "",
                 )
-                self.edit_message_text(chat_id, msg_id, updated_text, reply_markup=self.proposal_keyboard(prop_id, pinfo.get("url") or ""))
+                self.edit_message_text(
+                    chat_id,
+                    msg_id,
+                    updated_text,
+                    reply_markup=self.proposal_keyboard(
+                        prop_id,
+                        pinfo.get("url") or "",
+                        fila_index=fila_idx,
+                        fila_total=len(pending),
+                    ),
+                )
             return {"ok": ok, "action": "price", "price": new_price}
 
         # Calibragem rápida de filtros pelo Telegram (Card 10.5)
@@ -1217,15 +1482,24 @@ class TelegramNotifier:
             if cq_id:
                 self.answer_callback_query(cq_id, "Enviada no 99Freelas!" if ok else "Falha ao enviar", show_alert=not ok)
             res_text = f"{'📤' if ok else '❌'} <b>Conversa #{_esc(conv_id)}</b>\n{_esc(msg)}"
+            after_kb = {
+                "inline_keyboard": [[
+                    {"text": "💬 Ver Conversa", "callback_data": f"chatview:{conv_id}:0"},
+                    {"text": "◀ Conversas", "callback_data": "chatpage:0"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ]]
+            }
             if msg_id and ok:
-                self.edit_message_text(chat_id, msg_id, res_text, reply_markup=self.main_menu_keyboard())
+                self.edit_message_text(chat_id, msg_id, res_text, reply_markup=after_kb)
             else:
-                self.send_message_sync(res_text, chat_id=chat_id, force=True)
+                self.send_message_sync(res_text, chat_id=chat_id, reply_markup=after_kb, force=True)
             return {"ok": True, "action": "chat_send", "sent": ok}
 
-        # Gerar / reescrever sugestão de resposta com Gemini para conversa (Card 10.1)
+        # Gerar / reescrever sugestão de resposta com Gemini para conversa (edita in-place)
         if data.startswith("chat_regen:"):
-            conv_id = data.split(":", 1)[1].strip()
+            parts_cr = data.split(":")
+            conv_id = parts_cr[1].strip()
+            back_page = int(parts_cr[2]) if len(parts_cr) > 2 and parts_cr[2].isdigit() else 0
             if cq_id:
                 self.answer_callback_query(cq_id, "✨ Gemini preparando resposta...")
             from bot_99freelas.chat.monitor import chat_monitor
@@ -1233,32 +1507,11 @@ class TelegramNotifier:
             if not ok:
                 self.send_message_sync(f"❌ {_esc(reply)}", chat_id=chat_id, force=True)
                 return {"ok": False, "action": "chat_regen"}
-            conv = db._data.get("chat_conversations", {}).get(conv_id, {})
-            chat_url = conv.get("chat_url") or f"https://www.99freelas.com.br/talk/{conv_id}"
-            ai_tag = "✨ Gemini IA" if used_gemini else "🤖 Sugestão"
-            msg = (
-                f"💬 <b>RESPOSTA PRONTA — Conversa #{_esc(conv_id)}</b>\n"
-                f"<i>{ai_tag}</i>\n\n"
-                f"📌 <b>{_esc(conv.get('project_title') or 'Projeto 99Freelas')}</b>\n"
-                f"👤 Cliente: {_esc(conv.get('sender_name') or 'Cliente')}\n"
-                f"📩 Última mensagem: <i>{_esc((conv.get('last_text') or '')[:400])}</i>\n\n"
-                f"💡 <b>Resposta Sugerida:</b>\n"
-                f"<pre>{_esc(reply[:1800])}</pre>\n\n"
-                f"Ou edite manualmente: <code>/r {_esc(conv_id)} sua mensagem</code>"
-            )
-            kb = {
-                "inline_keyboard": [
-                    [
-                        {"text": "📤 Enviar Resposta IA", "callback_data": f"chat_send:{conv_id}"},
-                        {"text": "✨ Reescrever", "callback_data": f"chat_regen:{conv_id}"},
-                    ],
-                    [
-                        {"text": "🔗 Abrir Chat 99F", "url": chat_url},
-                        {"text": "💬 Conversas", "callback_data": "cmd:chat"},
-                    ],
-                ]
-            }
-            self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
+            text, kb = self._build_chat_detail_response(conv_id, back_page=back_page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "chat_regen", "used_gemini": used_gemini}
 
         if cq_id:

@@ -56,6 +56,27 @@ class ChatMonitor:
         convs.sort(key=lambda c: int(c.get("timestamp_ms") or 0), reverse=True)
         return convs
 
+    def get_conversation_thread(self, conversation_id: str, limit: int = 25) -> Dict[str, Any]:
+        """Retorna metadados + histórico real de balões da conversa para visualização limpa no Chat."""
+        cid = str(conversation_id).strip()
+        conv = dict(db._data.get("chat_conversations", {}).get(cid) or {})
+        messages = self.client.get_conversation_messages(cid, limit=limit) if cid.isdigit() else []
+        # Ordena cronologicamente (mais antiga -> mais recente) para exibir como chat natural
+        if messages:
+            messages.sort(key=lambda m: int(m.get("timestamp_ms") or 0))
+        elif conv.get("last_text"):
+            messages = [{
+                "id": str(conv.get("last_message_id") or "last"),
+                "sender_name": "Você" if conv.get("sent_by_me") else (conv.get("sender_name") or "Cliente"),
+                "text": conv.get("last_text") or "",
+                "is_from_me": bool(conv.get("sent_by_me")),
+                "timestamp_ms": int(conv.get("timestamp_ms") or 0),
+            }]
+        return {
+            "conversation": conv,
+            "messages": messages,
+        }
+
     def _generate_smart_reply(
         self,
         message: ChatMessage,

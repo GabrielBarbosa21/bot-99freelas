@@ -170,6 +170,16 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             from bot_99freelas.chat.monitor import chat_monitor
             self._send_json(chat_monitor.get_conversations())
 
+        elif path == "/api/chat/messages":
+            from urllib.parse import parse_qs
+            from bot_99freelas.chat.monitor import chat_monitor
+            qs = parse_qs(parsed.query)
+            conv_id = (qs.get("conversation_id") or [""])[0].strip()
+            if not conv_id:
+                self._send_json({"error": "conversation_id obrigatório"}, 400)
+                return
+            self._send_json(chat_monitor.get_conversation_thread(conv_id))
+
         elif path == "/api/profile":
             self._send_json(db.get_freelancer_profile())
 
