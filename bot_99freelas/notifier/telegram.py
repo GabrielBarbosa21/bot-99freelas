@@ -245,8 +245,10 @@ class TelegramNotifier:
             {"command": "menu", "description": "Abrir painel de botões rápidos"},
             {"command": "status", "description": "Ver status ao vivo, modo e conexões"},
             {"command": "fila", "description": "Propostas aguardando aprovação"},
+            {"command": "propostas", "description": "Status real das suas propostas no 99Freelas"},
             {"command": "chat", "description": "Ver conversas reais do 99Freelas"},
             {"command": "feed", "description": "Últimos projetos encontrados no 99Freelas"},
+            {"command": "filtros", "description": "Calibrar filtros de busca pelo Telegram"},
             {"command": "buscar", "description": "Disparar varredura imediata no 99Freelas"},
             {"command": "logs", "description": "Ver o que o bot está fazendo agora"},
             {"command": "resumo", "description": "Relatório executivo da última hora"},
@@ -266,16 +268,17 @@ class TelegramNotifier:
                     {"text": "📋 Fila de Aprovação", "callback_data": "cmd:fila"},
                 ],
                 [
+                    {"text": "📈 Minhas Propostas", "callback_data": "cmd:propostas"},
                     {"text": "💬 Conversas 99F", "callback_data": "cmd:chat"},
+                ],
+                [
                     {"text": "📡 Feed Recente", "callback_data": "cmd:feed"},
-                ],
-                [
                     {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
-                    {"text": "🖥️ Logs ao Vivo", "callback_data": "cmd:logs"},
                 ],
                 [
-                    {"text": "📈 Resumo 1h", "callback_data": "cmd:resumo"},
-                    {"text": "⚙️ LIVE / DRY-RUN", "callback_data": "cmd:modo"},
+                    {"text": "🎯 Filtros", "callback_data": "cmd:filtros"},
+                    {"text": "🖥️ Logs", "callback_data": "cmd:logs"},
+                    {"text": "⚙️ Modo", "callback_data": "cmd:modo"},
                 ],
             ]
         }
@@ -289,8 +292,12 @@ class TelegramNotifier:
                 {"text": "❌ Descartar", "callback_data": f"reject:{prop_id}"},
             ])
             rows.append([
+                {"text": "💰 -15%", "callback_data": f"price:{prop_id}:down"},
+                {"text": "💰 +15%", "callback_data": f"price:{prop_id}:up"},
                 {"text": "⚡ +Direta", "callback_data": f"regen:{prop_id}:direta"},
                 {"text": "🧠 +Técnica", "callback_data": f"regen:{prop_id}:tecnica"},
+            ])
+            rows.append([
                 {"text": "❓ +Perguntas", "callback_data": f"regen:{prop_id}:perguntas"},
             ])
         nav_row: List[Dict[str, Any]] = []
@@ -563,6 +570,72 @@ class TelegramNotifier:
         ])
         return "\n".join(lines), {"inline_keyboard": kb_rows}
 
+    def _build_propostas_response(self) -> tuple[str, Dict[str, Any]]:
+        """Mostra status real das propostas enviadas em /my-proposals no 99Freelas (Card 10.4)."""
+        from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
+        my_proposals_tracker.sync_and_notify()
+        items = my_proposals_tracker.get_tracked_proposals()
+        if not items:
+            return (
+                "📈 <b>Nenhuma proposta encontrada em /my-proposals no 99Freelas.</b>",
+                self.main_menu_keyboard(),
+            )
+        lines = ["📈 <b>MINHAS PROPOSTAS NO 99FREELAS (AO VIVO)</b>\n"]
+        kb_rows: List[List[Dict[str, Any]]] = []
+        for idx, it in enumerate(items[:6], 1):
+            st = it.get("status_label", "?")
+            low = st.lower()
+            ic = "🎉" if any(k in low for k in ("aceit", "andamento")) else ("❌" if any(k in low for k in ("rejeit", "recus", "cancel")) else "⏳")
+            lines.append(
+                f"{idx}. {ic} <b>{_esc((it.get('project_title') or '')[:50])}</b>\n"
+                f"   Status: <b>{_esc(st)}</b> | 💰 R$ {float(it.get('offer_value') or 0):.2f} | 📅 {_esc(it.get('sent_date') or '-')}"
+            )
+            row = [{"text": f"🔗 Projeto #{idx}", "url": it.get("project_url") or "https://www.99freelas.com.br/my-proposals"}]
+            if it.get("chat_url"):
+                row.append({"text": f"💬 Chat #{idx}", "url": it["chat_url"]})
+            kb_rows.append(row)
+        kb_rows.append([
+            {"text": "🔄 Atualizar", "callback_data": "cmd:propostas"},
+            {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+        ])
+        return "\n".join(lines), {"inline_keyboard": kb_rows}
+
+    def _build_filtros_response(self) -> tuple[str, Dict[str, Any]]:
+        """Exibe e permite calibrar filtros de busca direto pelo Telegram (Card 10.5)."""
+        cfg = db.get_search_config()
+        cats = ", ".join(cfg.get("categories", [])) or "-"
+        qs = ", ".join(cfg.get("search_queries", [])) or "-"
+        bl = ", ".join(cfg.get("blacklist_keywords", [])[:8]) or "-"
+        text = (
+            "🎯 <b>FILTROS DE BUSCA ATIVOS</b>\n\n"
+            f"• Concorrência máx.: <b>{cfg.get('max_proposals', 15)} propostas</b>\n"
+            f"• Orçamento mínimo: <b>R$ {float(cfg.get('min_budget', 100)):.0f}</b>\n"
+            f"• Ordenação: <code>{_esc(cfg.get('sort_order', 'mais-recentes'))}</code> ({cfg.get('pages_to_scan', 2)} pág.)\n"
+            f"• Categorias: <code>{_esc(cats)}</code>\n"
+            f"• Buscas (?q=): <code>{_esc(qs)}</code>\n"
+            f"• Blacklist: <code>{_esc(bl)}</code>\n\n"
+            "💡 Comandos rápidos:\n"
+            "<code>/blacklist add wordpress</code>\n"
+            "<code>/busca add n8n</code>"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "👥 Máx -5", "callback_data": "flt:max:-5"},
+                    {"text": "👥 Máx +5", "callback_data": "flt:max:+5"},
+                ],
+                [
+                    {"text": "💰 Mín -50", "callback_data": "flt:min:-50"},
+                    {"text": "💰 Mín +50", "callback_data": "flt:min:+50"},
+                ],
+                [
+                    {"text": "🔄 Reavaliar Feed", "callback_data": "flt:reeval"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        return text, kb
+
     def _build_modo_response(self) -> tuple[str, Dict[str, Any]]:
         is_dry = settings.PROPOSAL_DRY_RUN
         text = (
@@ -705,6 +778,50 @@ class TelegramNotifier:
             self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "command": "chat"}
 
+        if cmd in ("/propostas", "propostas"):
+            text, kb = self._build_propostas_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "propostas"}
+
+        if cmd in ("/filtros", "filtros"):
+            text, kb = self._build_filtros_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "filtros"}
+
+        if cmd in ("/preco", "/preço"):
+            if len(parts) < 3 or not parts[1].isdigit():
+                self.send_message_sync("⚠️ Use: <code>/preco &lt;id_proposta&gt; &lt;valor&gt;</code> (ex.: <code>/preco 2 250</code>)", chat_id=chat_id, force=True)
+                return {"ok": False, "command": "preco"}
+            prop_id = int(parts[1])
+            val_str = parts[2].replace("R$", "").replace(".", "").replace(",", ".").strip()
+            try:
+                new_val = float(val_str)
+            except ValueError:
+                self.send_message_sync("⚠️ Valor inválido. Exemplo: <code>/preco 2 250</code>", chat_id=chat_id, force=True)
+                return {"ok": False, "command": "preco"}
+            ok, msg, updated_price = db.update_proposal_price(prop_id, new_val)
+            self.send_message_sync(f"{'💰' if ok else '❌'} {_esc(msg)}", chat_id=chat_id, force=True)
+            return {"ok": ok, "command": "preco", "price": updated_price}
+
+        if cmd in ("/blacklist", "/busca") and len(parts) >= 3:
+            action = parts[1].lower()
+            term = " ".join(parts[2:]).strip().lower()
+            cfg = db.get_search_config()
+            field = "blacklist_keywords" if cmd == "/blacklist" else "search_queries"
+            items = list(cfg.get(field, []))
+            if action in ("add", "+", "adicionar"):
+                if term and term not in [x.lower() for x in items]:
+                    items.append(term)
+                    db.save_search_config({field: items})
+                self.send_message_sync(f"✅ Termo <code>{_esc(term)}</code> adicionado em <b>{field}</b>.", chat_id=chat_id, force=True)
+            elif action in ("del", "rem", "-", "remover"):
+                items = [x for x in items if x.lower() != term]
+                db.save_search_config({field: items})
+                self.send_message_sync(f"🗑️ Termo <code>{_esc(term)}</code> removido de <b>{field}</b>.", chat_id=chat_id, force=True)
+            text, kb = self._build_filtros_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": cmd.lstrip("/")}
+
         if cmd in ("/r", "/responder"):
             from bot_99freelas.chat.monitor import chat_monitor
             if len(parts) < 3:
@@ -797,6 +914,8 @@ class TelegramNotifier:
                     "status": self._build_status_response,
                     "feed": self._build_feed_response,
                     "chat": self._build_chat_response,
+                    "propostas": self._build_propostas_response,
+                    "filtros": self._build_filtros_response,
                     "logs": self._build_logs_response,
                     "resumo": self._build_resumo_response,
                     "modo": self._build_modo_response,
@@ -1002,6 +1121,86 @@ class TelegramNotifier:
             kb = self.proposal_keyboard(prop_id, proj_obj.url)
             self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "propose", "proposal_id": prop_id}
+
+        # Ajuste rápido de preço (-15% / +15%) direto no card da proposta no Telegram (Card 10.4)
+        if data.startswith("price:"):
+            _, prop_id_str, direction = data.split(":", 2)
+            prop_id = int(prop_id_str)
+            target = next((p for p in db._data.get("proposals", []) if p.get("id") == prop_id), None)
+            if not target:
+                if cq_id:
+                    self.answer_callback_query(cq_id, "Proposta não encontrada.", show_alert=True)
+                return {"ok": False}
+            cur_price = float(target.get("price") or 100.0)
+            factor = 0.85 if direction == "down" else 1.15
+            ok, msg, new_price = db.update_proposal_price(prop_id, cur_price * factor)
+            if cq_id:
+                self.answer_callback_query(cq_id, f"Novo valor: R$ {new_price:.2f}" if ok else msg)
+            if ok and msg_id:
+                proj_id = str(target.get("project_id", ""))
+                pinfo = db.get_project(proj_id) or {}
+                updated_text = self.format_proposal_message(
+                    title=pinfo.get("title") or "Projeto 99Freelas",
+                    client_name=pinfo.get("client_name") or "Cliente",
+                    budget_min=pinfo.get("budget_min"),
+                    budget_max=pinfo.get("budget_max"),
+                    proposals_count=int(pinfo.get("proposals_count", 0)),
+                    price=float(new_price),
+                    delivery_days=int(target.get("delivery_days") or 2),
+                    proposal_text=target.get("proposal_text") or "",
+                    prop_id=prop_id,
+                    score=float(pinfo.get("score") or 0.0),
+                    project_url=pinfo.get("url") or "",
+                )
+                self.edit_message_text(chat_id, msg_id, updated_text, reply_markup=self.proposal_keyboard(prop_id, pinfo.get("url") or ""))
+            return {"ok": ok, "action": "price", "price": new_price}
+
+        # Calibragem rápida de filtros pelo Telegram (Card 10.5)
+        if data.startswith("flt:"):
+            parts_f = data.split(":")
+            cfg = db.get_search_config()
+            if parts_f[1] == "max":
+                delta = int(parts_f[2])
+                new_max = max(5, min(200, int(cfg.get("max_proposals", 15)) + delta))
+                db.save_search_config({"max_proposals": new_max})
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Concorrência máx: {new_max}")
+            elif parts_f[1] == "min":
+                delta = int(parts_f[2])
+                new_min = max(50.0, float(cfg.get("min_budget", 100.0)) + delta)
+                db.save_search_config({"min_budget": new_min})
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Orçamento mín: R$ {new_min:.0f}")
+            elif parts_f[1] == "reeval":
+                from bot_99freelas.filters.relevance import ProjectFilter
+                pf = ProjectFilter()
+                app_cnt = 0
+                for pid, pinfo in list(db._data.get("projects", {}).items()):
+                    if pinfo.get("status") == "proposal_sent":
+                        continue
+                    proj_obj = Project(
+                        id=str(pid),
+                        url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{pid}",
+                        title=pinfo.get("title") or "Projeto",
+                        description=pinfo.get("description") or pinfo.get("title") or "",
+                        category=pinfo.get("category") or "Web",
+                        budget_min=pinfo.get("budget_min"),
+                        budget_max=pinfo.get("budget_max"),
+                        proposals_count=int(pinfo.get("proposals_count", 0)),
+                        client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+                    )
+                    ev = pf.evaluate(proj_obj, force_ai=False)
+                    if ev.accepted:
+                        app_cnt += 1
+                    db.update_project(str(pid), {"score": ev.score, "status": "approved" if ev.accepted else "rejected", "reasons": "; ".join(ev.reasons), "matched_tags": ev.matched_tags})
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Feed reavaliado! {app_cnt} aprovados.")
+            text, kb = self._build_filtros_response()
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "action": "filtros"}
 
         # Enviar resposta IA sugerida no chat do 99Freelas (Card 10.1)
         if data.startswith("chat_send:"):

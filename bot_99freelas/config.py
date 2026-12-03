@@ -81,6 +81,13 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("SESSION_LIVE_CHECK_ENABLED", "true").lower() in ("true", "1", "yes")
     )
 
+    # Persistência em Nuvem Gratuita (Card 10.3 - GitHub Repo Privado ou Gist Privado)
+    CLOUD_SYNC_ENABLED: bool = Field(
+        default_factory=lambda: os.getenv("CLOUD_SYNC_ENABLED", "false").lower() in ("true", "1", "yes")
+    )
+    CLOUD_SYNC_REPO: str = Field(default_factory=lambda: os.getenv("CLOUD_SYNC_REPO", ""))
+    CLOUD_SYNC_GIST_ID: str = Field(default_factory=lambda: os.getenv("CLOUD_SYNC_GIST_ID", ""))
+
     # Segurança e Autenticação do Painel Web (Card 6.1 & Card 7.1)
     AUTH_ENABLED: bool = Field(
         default_factory=lambda: os.getenv("AUTH_ENABLED", "true").lower() in ("true", "1", "yes")

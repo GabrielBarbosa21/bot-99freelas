@@ -44,6 +44,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     <button onclick="openTelegramModal()" id="badge-telegram" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/20 transition cursor-pointer">
                         ✈️ Telegram
                     </button>
+                    <button onclick="triggerCloudSync()" id="badge-cloud" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 transition cursor-pointer" title="Backup automático do banco na nuvem privada">
+                        ☁️ Nuvem
+                    </button>
                     <button onclick="openWhatsAppModal()" id="badge-whatsapp" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/20 transition cursor-pointer">
                         📱 WhatsApp
                     </button>
@@ -1267,6 +1270,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        function formatFreshness(publishedAt) {
+            if (!publishedAt) return '';
+            const ts = Date.parse(publishedAt);
+            if (isNaN(ts)) return '';
+            const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+            if (diffMin <= 30) return `<span class="bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] px-1.5 py-0.2 rounded font-semibold">🔥 há ${diffMin}m</span>`;
+            if (diffMin < 120) return `<span class="bg-sky-500/10 text-sky-300 border border-sky-500/20 text-[10px] px-1.5 py-0.2 rounded">⚡ há ${diffMin}m</span>`;
+            const hrs = Math.floor(diffMin / 60);
+            if (hrs < 48) return `<span class="text-[10px] text-slate-500">🕒 há ${hrs}h</span>`;
+            return `<span class="text-[10px] text-slate-500">🕒 há ${Math.floor(hrs / 24)}d</span>`;
+        }
+
         function formatBudget(p) {
             const min = p.budget_min ? Number(p.budget_min) : null;
             const max = p.budget_max ? Number(p.budget_max) : null;
@@ -1306,6 +1321,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                                 <div class="font-medium text-slate-100 group-hover:text-indigo-300 transition line-clamp-1">${escapeHtml(p.title)}</div>
                                 <div class="text-[11px] text-slate-500 flex items-center flex-wrap gap-1.5 mt-0.5">
                                     <span>👤 ${escapeHtml(p.client_name || 'Cliente')}</span>
+                                    ${formatFreshness(p.published_at)}
                                     ${tagsHtml}
                                 </div>
                                 ${p.reasons ? `<div class="text-[11px] text-slate-400 line-clamp-1 mt-1" title="${escapeHtml(p.reasons)}">↳ ${escapeHtml(p.reasons)}</div>` : ''}
@@ -2253,6 +2269,33 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        async function fetchCloudSyncStatus() {
+            try {
+                const st = await fetch('/api/cloud-sync/status').then(r => r.json());
+                const badge = document.getElementById('badge-cloud');
+                if (!badge) return;
+                if (st.enabled) {
+                    badge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/25 transition cursor-pointer";
+                    badge.textContent = "☁️ Sync Ativo";
+                    badge.title = `Backup automático: ${st.backend} | Último push: ${st.last_push_at || 'aguardando'}`;
+                } else {
+                    badge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 transition cursor-pointer";
+                    badge.textContent = "☁️ Local";
+                }
+            } catch (e) {}
+        }
+
+        async function triggerCloudSync() {
+            showToast('☁️ Sincronizando backup na nuvem privada...', 'info');
+            try {
+                const res = await fetch('/api/cloud-sync/sync', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }).then(r => r.json());
+                showToast(res.message || 'Sincronizado!', res.success ? 'success' : 'warning');
+                fetchCloudSyncStatus();
+            } catch (e) {
+                showToast('Erro no Cloud Sync: ' + e.message, 'error');
+            }
+        }
+
         // Init
         fetchData();
         fetchMonitorState();
@@ -2260,6 +2303,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         fetchWhatsAppConfig();
         fetchTelegramConfig();
         fetchFreelancerProfile();
+        fetchCloudSyncStatus();
         setInterval(fetchData, 10000);
         setInterval(fetchMonitorState, 3000);
     </script>

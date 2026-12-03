@@ -241,6 +241,7 @@ class FreelasMonitor:
             matched_tags=eval_result.matched_tags,
             warnings=eval_result.warnings,
             ai_analysis=eval_result.ai_analysis,
+            published_at=project.published_at.isoformat() if project.published_at else None,
         )
 
         if not eval_result.accepted:
@@ -427,6 +428,16 @@ class FreelasMonitor:
                                 pass
 
                 await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
+
+                # Acompanhamento periódico de status das propostas enviadas em /my-proposals (Card 10.4)
+                if cycle % 5 == 1:
+                    try:
+                        from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
+                        tr_res = my_proposals_tracker.sync_and_notify()
+                        if tr_res.get("changes"):
+                            self.log(f"📈 {len(tr_res['changes'])} atualização(ões) de status detectada(s) em /my-proposals!")
+                    except Exception as e:
+                        self.log(f"⚠️ Aviso rastreador /my-proposals: {e}", level="warning")
 
                 # Disparo periódico de relatório de 1 hora no WhatsApp e Telegram (Card 6.6 & Card 9.2)
                 now_ts = time.time()

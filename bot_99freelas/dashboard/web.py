@@ -173,6 +173,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/profile":
             self._send_json(db.get_freelancer_profile())
 
+        elif path == "/api/cloud-sync/status":
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            self._send_json(cloud_sync.get_status())
+
+        elif path == "/api/my-proposals":
+            from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
+            self._send_json(my_proposals_tracker.get_tracked_proposals())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -875,6 +883,33 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "project": updated,
                 "details": details,
                 "message": "Detalhes completos do projeto carregados do 99Freelas!",
+            })
+
+        elif parsed.path == "/api/cloud-sync/sync":
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            if not cloud_sync.is_enabled():
+                self._send_json({
+                    "success": False,
+                    "status": cloud_sync.get_status(),
+                    "message": "Cloud Sync não está ativo (defina CLOUD_SYNC_ENABLED=true e CLOUD_SYNC_REPO).",
+                }, 400)
+                return
+            ok = cloud_sync.push_now(db._data)
+            self._send_json({
+                "success": ok,
+                "status": cloud_sync.get_status(),
+                "message": "Backup sincronizado na nuvem privada com sucesso!" if ok else f"Falha no sync: {cloud_sync.last_error}",
+            }, 200 if ok else 500)
+
+        elif parsed.path == "/api/my-proposals/sync":
+            from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
+            res = my_proposals_tracker.sync_and_notify()
+            self._send_json({
+                "success": True,
+                "total": res["total"],
+                "changes": res["changes"],
+                "items": my_proposals_tracker.get_tracked_proposals(),
+                "message": f"Sincronizado: {res['total']} proposta(s) em /my-proposals ({len(res['changes'])} mudança(s)).",
             })
 
         else:

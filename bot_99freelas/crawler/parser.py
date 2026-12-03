@@ -2,6 +2,7 @@
 
 import re
 import urllib.request
+from datetime import datetime
 from html import unescape
 from typing import List, Optional, Dict, Any, Tuple
 from bot_99freelas.models.project import Project, ClientProfile, BudgetType
@@ -78,6 +79,19 @@ class FreelasParser:
         b_min, b_max = cls.parse_budget_string(b)
         url = f"{cls.BASE_URL}{rel_url}" if not rel_url.startswith("http") else rel_url
 
+        # Extrai timestamp exato de publicação (cp-datetime em ms, ignorando datetime-restante) - Card 10.5
+        published_at: Optional[datetime] = None
+        pub_m = re.search(r'class=["\'][^"\']*\bdatetime\b(?!-restante)[^"\']*["\'][^>]*cp-datetime=["\'](\d{10,14})["\']', b, re.I)
+        if not pub_m:
+            pub_m = re.search(r'Publicado:.*?cp-datetime=["\'](\d{10,14})["\']', b, re.S | re.I)
+        if pub_m:
+            try:
+                raw_ts = int(pub_m.group(1))
+                ts_sec = raw_ts / 1000.0 if raw_ts > 10_000_000_000 else float(raw_ts)
+                published_at = datetime.fromtimestamp(ts_sec)
+            except Exception:
+                published_at = None
+
         return Project(
             id=proj_id,
             url=url,
@@ -87,6 +101,7 @@ class FreelasParser:
             budget_min=b_min,
             budget_max=b_max,
             proposals_count=proposals_count,
+            published_at=published_at,
             client=ClientProfile(
                 name=client_name,
                 rating=rating,

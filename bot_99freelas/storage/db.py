@@ -16,17 +16,42 @@ STORAGE_FILE = settings.get_data_dir() / "bot_data.json"
 class Database:
     """Controlador de persistência local atômica para projetos vistos e cotas diárias."""
 
-    def __init__(self, file_path: Optional[Path] = None, db_path: Optional[Path] = None):
+    def __init__(self, file_path: Optional[Path] = None, db_path: Optional[Path] = None, enable_cloud_sync: Optional[bool] = None):
         target_path = file_path or db_path or STORAGE_FILE
         self.file_path = Path(target_path)
+        self._is_default = (file_path is None and db_path is None)
+        self._enable_cloud_sync = self._is_default if enable_cloud_sync is None else bool(enable_cloud_sync)
         self._lock = threading.Lock()
         self._data: Dict[str, Any] = {
             "projects": {},
             "proposals": [],
             "daily_connections": {},
         }
-        self._migrate_legacy_if_needed(is_default=(file_path is None and db_path is None))
+        self._migrate_legacy_if_needed(is_default=self._is_default)
         self._load()
+        self._pull_from_cloud_if_needed()
+
+    def _pull_from_cloud_if_needed(self) -> None:
+        """Restaura estado persistido na nuvem se o banco local estiver vazio/novo (Card 10.3)."""
+        if not self._enable_cloud_sync:
+            return
+        try:
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            if not cloud_sync.is_enabled():
+                return
+            has_local_data = bool(
+                self._data.get("projects")
+                or self._data.get("proposals")
+                or self._data.get("freelancer_profile")
+                or self._data.get("search_config")
+            )
+            if not has_local_data:
+                remote = cloud_sync.pull()
+                if isinstance(remote, dict) and remote:
+                    self._data.update(remote)
+                    self._save(sync_cloud=False)
+        except Exception:
+            pass
 
     def _migrate_legacy_if_needed(self, is_default: bool) -> None:
         """Migra automaticamente bot_data.json legado da raiz para data/bot_data.json (Card 7.3)."""
@@ -47,8 +72,8 @@ class Database:
             except Exception:
                 pass
 
-    def _save(self) -> None:
-        """Salva o banco de forma atômica (.tmp + os.replace) para evitar corrupção em quedas."""
+    def _save(self, sync_cloud: bool = True) -> None:
+        """Salva o banco de forma atômica (.tmp + os.replace) e agenda sync em nuvem se ativo."""
         with self._lock:
             try:
                 self.file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +86,13 @@ class Database:
                     except Exception:
                         pass
                 os.replace(tmp_path, self.file_path)
+            except Exception:
+                pass
+        if sync_cloud and self._enable_cloud_sync:
+            try:
+                from bot_99freelas.storage.cloud_sync import cloud_sync
+                if cloud_sync.is_enabled():
+                    cloud_sync.schedule_push(self._data)
             except Exception:
                 pass
 
@@ -91,6 +123,7 @@ class Database:
         experience_level: str = "",
         client_last_seen: str = "",
         enriched: bool = False,
+        published_at: Optional[str] = None,
     ) -> None:
         """Salva ou atualiza informações detalhadas do projeto no histórico."""
         projects = self._data.setdefault("projects", {})
@@ -107,6 +140,7 @@ class Database:
             "client_last_seen": client_last_seen or existing.get("client_last_seen", ""),
             "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
             "enriched": bool(enriched or existing.get("enriched", False)),
+            "published_at": published_at or existing.get("published_at"),
             "budget_min": budget_min,
             "budget_max": budget_max,
             "proposals_count": proposals_count,
@@ -214,6 +248,25 @@ class Database:
                 self._save()
                 return True, f"Proposta #{prop_id} atualizada com sucesso."
         return False, f"Proposta #{prop_id} não encontrada."
+
+    def update_proposal_price(self, prop_id: int, new_price: float) -> Tuple[bool, str, Optional[float]]:
+        """Atualiza o valor de uma proposta pendente respeitando piso mínimo de R$ 50,00 (Card 10.4)."""
+        try:
+            clean_price = round(float(new_price), 2)
+        except (TypeError, ValueError):
+            return False, "Valor inválido informado.", None
+        if clean_price < 50.0:
+            clean_price = 50.0
+        proposals = self._data.get("proposals", [])
+        for p in proposals:
+            if p.get("id") == prop_id:
+                if p.get("status") != "pending_approval":
+                    return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
+                p["price"] = clean_price
+                p["updated_at"] = datetime.now().isoformat()
+                self._save()
+                return True, f"Valor da proposta #{prop_id} ajustado para R$ {clean_price:.2f}.", clean_price
+        return False, f"Proposta #{prop_id} não encontrada.", None
 
     def approve_proposal(
         self,

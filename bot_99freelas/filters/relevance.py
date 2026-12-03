@@ -222,6 +222,21 @@ class ProjectFilter:
                 reasons.append("⚡ Oportunidade de entrega ágil / Quick Win (+10 pts).")
                 break
 
+        # 🔥 8.5 Bônus Sniper por Frescor (Recém-publicado no 99Freelas - Card 10.5)
+        if project.published_at is not None:
+            from datetime import datetime as _dt
+            try:
+                now_dt = _dt.now(project.published_at.tzinfo) if project.published_at.tzinfo else _dt.now()
+                age_min = (now_dt - project.published_at).total_seconds() / 60.0
+                if 0 <= age_min <= 30:
+                    score += 15.0
+                    reasons.append(f"🔥 Recém-publicado (há {int(age_min)} min): bônus Sniper de +15 pts!")
+                elif 30 < age_min <= 90:
+                    score += 8.0
+                    reasons.append(f"⚡ Publicado há pouco (há {int(age_min)} min): bônus de +8 pts.")
+            except Exception:
+                pass
+
         # Normalização do Score (0 - 100)
         final_score = max(0.0, min(100.0, score))
         accepted = final_score >= 50.0
