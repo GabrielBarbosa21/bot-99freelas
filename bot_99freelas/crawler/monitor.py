@@ -280,9 +280,14 @@ class FreelasMonitor:
             else:
                 self.log(f"   ⚠️ Aviso no envio: {sub_res.message}", level="warning")
 
-        # 6. Notificação via Telegram (se habilitado)
+        # 6. Notificação Interativa via Telegram com Botões Inline (Card 9.1 & 9.2)
         try:
-            await telegram_notifier.send_proposal_alert(project, proposal)
+            await telegram_notifier.send_proposal_alert(
+                project,
+                proposal,
+                prop_id=prop_id,
+                score=eval_result.score,
+            )
         except Exception as e:
             self.log(f"   ⚠️ Aviso Telegram: {e}", level="warning")
 
@@ -337,6 +342,12 @@ class FreelasMonitor:
         except Exception:
             pass
 
+        if new_count > 0:
+            try:
+                telegram_notifier.send_scan_activity_alert(summary)
+            except Exception as e:
+                self.log(f"⚠️ Aviso alerta Telegram: {e}", level="warning")
+
         return summary
 
     async def run_loop(self, single_run: bool = False) -> None:
@@ -377,7 +388,7 @@ class FreelasMonitor:
 
                 await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
 
-                # Disparo periódico de relatório de 1 hora no WhatsApp (Card 6.6)
+                # Disparo periódico de relatório de 1 hora no WhatsApp e Telegram (Card 6.6 & Card 9.2)
                 now_ts = time.time()
                 if now_ts - self.last_hourly_report >= 3600:
                     self.last_hourly_report = now_ts
@@ -387,6 +398,12 @@ class FreelasMonitor:
                         whatsapp_service.send_hourly_report()
                     except Exception as e:
                         self.log(f"⚠️ Aviso no relatório horário WhatsApp: {e}", level="warning")
+                    try:
+                        if telegram_notifier.enabled:
+                            self.log("⏱️ Disparando relatório periódico de 1 hora para o Telegram...")
+                            telegram_notifier.send_hourly_report()
+                    except Exception as e:
+                        self.log(f"⚠️ Aviso no relatório horário Telegram: {e}", level="warning")
 
             except Exception as e:
                 self.log(f"❌ Erro recuperável durante ciclo de varredura: {e}", level="error")

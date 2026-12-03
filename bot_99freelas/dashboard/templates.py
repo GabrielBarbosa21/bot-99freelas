@@ -41,6 +41,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     <button onclick="openAIModal()" id="badge-ai" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/20 transition cursor-pointer">
                         ✨ Gemini IA
                     </button>
+                    <button onclick="openTelegramModal()" id="badge-telegram" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/20 transition cursor-pointer">
+                        ✈️ Telegram
+                    </button>
                     <button onclick="openWhatsAppModal()" id="badge-whatsapp" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/20 transition cursor-pointer">
                         📱 WhatsApp
                     </button>
@@ -648,6 +651,70 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
                     <button onclick="saveAIConfig()" class="w-full bg-purple-600 hover:bg-purple-500 text-white font-semibold py-2 rounded-lg transition">
                         Salvar Nova Chave e Testar Conexão
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: TELEGRAM COPILOT (Fase 9 - Card 9.2) -->
+    <div id="modal-telegram" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-800 w-full max-w-lg rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div class="flex items-center space-x-2">
+                    <span class="text-lg">✈️</span>
+                    <h3 class="text-sm font-bold text-white">Telegram Copilot em Tempo Real</h3>
+                </div>
+                <button onclick="closeTelegramModal()" class="text-slate-400 hover:text-white text-lg">✕</button>
+            </div>
+
+            <div class="space-y-3 text-xs">
+                <div class="bg-sky-500/10 border border-sky-500/20 rounded-xl p-3 text-sky-200 space-y-1">
+                    <div class="font-semibold">Acompanhe buscas, logs e aprove propostas com 1 toque!</div>
+                    <div class="text-[11px] text-sky-300/80">Abra seu bot no Telegram (<a href="https://t.me/Gabriel99freelasbot" target="_blank" class="underline font-semibold">@Gabriel99freelasbot</a>) e envie <strong>/start</strong> para parear seu Chat ID automaticamente.</div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3">
+                    <label class="flex items-center space-x-2 cursor-pointer">
+                        <input type="checkbox" id="tg-enabled" class="rounded bg-slate-900 border-slate-700">
+                        <span class="text-slate-200 font-semibold">Telegram Ativo</span>
+                    </label>
+                    <label class="flex items-center space-x-2 cursor-pointer">
+                        <input type="checkbox" id="tg-notify-proposals" class="rounded bg-slate-900 border-slate-700">
+                        <span class="text-slate-300">Alertar Propostas</span>
+                    </label>
+                    <label class="flex items-center space-x-2 cursor-pointer">
+                        <input type="checkbox" id="tg-notify-scans" class="rounded bg-slate-900 border-slate-700">
+                        <span class="text-slate-300">Alertar Novos Projetos</span>
+                    </label>
+                    <label class="flex items-center space-x-2 cursor-pointer">
+                        <input type="checkbox" id="tg-notify-hourly" class="rounded bg-slate-900 border-slate-700">
+                        <span class="text-slate-300">Resumo a cada 1h</span>
+                    </label>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-slate-400 mb-1">Bot Token (opcional editar)</label>
+                        <input type="password" id="tg-bot-token" placeholder="Definido no Render/.env" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-100 font-mono-code focus:outline-none focus:border-sky-500">
+                    </div>
+                    <div>
+                        <label class="block text-slate-400 mb-1">Seu Chat ID</label>
+                        <input type="text" id="tg-chat-id" placeholder="Auto-detectado no /start" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-100 font-mono-code focus:outline-none focus:border-sky-500">
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-800">
+                    <div class="flex space-x-2">
+                        <button onclick="testTelegramBot()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+                            🧪 Enviar Menu Teste
+                        </button>
+                        <button onclick="setupTelegramWebhook()" class="bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/30 px-3 py-1.5 rounded-lg transition">
+                            🔗 Ativar Webhook
+                        </button>
+                    </div>
+                    <button onclick="saveTelegramConfig()" class="bg-sky-600 hover:bg-sky-500 text-white font-semibold px-4 py-1.5 rounded-lg transition shadow">
+                        Salvar Telegram
                     </button>
                 </div>
             </div>
@@ -1838,11 +1905,111 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             return (s || '').replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }
 
+        // Telegram Modal & Config (Fase 9 - Card 9.2)
+        function openTelegramModal() {
+            document.getElementById('modal-telegram').classList.remove('hidden');
+            fetchTelegramConfig();
+        }
+        function closeTelegramModal() {
+            document.getElementById('modal-telegram').classList.add('hidden');
+        }
+
+        async function fetchTelegramConfig() {
+            try {
+                const cfg = await fetch('/api/telegram/config').then(r => r.json());
+                const badge = document.getElementById('badge-telegram');
+                const en = document.getElementById('tg-enabled');
+                const np = document.getElementById('tg-notify-proposals');
+                const ns = document.getElementById('tg-notify-scans');
+                const nh = document.getElementById('tg-notify-hourly');
+                const cid = document.getElementById('tg-chat-id');
+                const tok = document.getElementById('tg-bot-token');
+
+                if (en) en.checked = !!cfg.enabled;
+                if (np) np.checked = cfg.notify_proposals !== false;
+                if (ns) ns.checked = cfg.notify_scans !== false;
+                if (nh) nh.checked = cfg.notify_hourly !== false;
+                if (cid) cid.value = cfg.chat_id || '';
+                if (tok && cfg.bot_token_masked) tok.placeholder = cfg.bot_token_masked;
+
+                if (badge) {
+                    if (cfg.enabled && cfg.has_token && cfg.paired) {
+                        badge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition cursor-pointer";
+                        badge.textContent = "✈️ Telegram Ativo";
+                    } else if (cfg.has_token) {
+                        badge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/25 transition cursor-pointer";
+                        badge.textContent = "✈️ Telegram (Envie /start)";
+                    } else {
+                        badge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 transition cursor-pointer";
+                        badge.textContent = "✈️ Telegram";
+                    }
+                }
+            } catch (e) {
+                console.error("Erro ao carregar config Telegram:", e);
+            }
+        }
+
+        async function saveTelegramConfig() {
+            const payload = {
+                enabled: document.getElementById('tg-enabled').checked,
+                notify_proposals: document.getElementById('tg-notify-proposals').checked,
+                notify_scans: document.getElementById('tg-notify-scans').checked,
+                notify_hourly: document.getElementById('tg-notify-hourly').checked,
+                chat_id: document.getElementById('tg-chat-id').value.trim(),
+            };
+            const tok = document.getElementById('tg-bot-token').value.trim();
+            if (tok) payload.bot_token = tok;
+            try {
+                const res = await fetch('/api/telegram/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                }).then(r => r.json());
+                if (res.success) {
+                    showToast('✅ Configurações do Telegram salvas!', 'success');
+                    fetchTelegramConfig();
+                } else {
+                    showToast('Erro ao salvar Telegram.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        async function testTelegramBot() {
+            showToast('✈️ Enviando menu interativo para o seu Telegram...', 'info');
+            try {
+                const res = await fetch('/api/telegram/test', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: '{}'
+                }).then(r => r.json());
+                showToast(res.message || 'Teste concluído!', res.success ? 'success' : 'warning');
+            } catch (e) {
+                showToast('Erro ao testar Telegram: ' + e.message, 'error');
+            }
+        }
+
+        async function setupTelegramWebhook() {
+            showToast('🔗 Registrando Webhook oficial no Telegram...', 'info');
+            try {
+                const res = await fetch('/api/telegram/setup-webhook', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({webhook_url: window.location.origin + '/api/webhook/telegram'})
+                }).then(r => r.json());
+                showToast(res.message || 'Webhook configurado!', res.success ? 'success' : 'error');
+            } catch (e) {
+                showToast('Erro ao configurar webhook: ' + e.message, 'error');
+            }
+        }
+
         // Init
         fetchData();
         fetchMonitorState();
         fetchSearchConfig();
         fetchWhatsAppConfig();
+        fetchTelegramConfig();
         setInterval(fetchData, 10000);
         setInterval(fetchMonitorState, 3000);
     </script>

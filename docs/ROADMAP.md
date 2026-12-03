@@ -69,5 +69,13 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 8.3**: Gemini Proativo na Geração de Propostas, Refino Rápido de Tom (*Mais Direta*, *Mais Técnica*, *Com Perguntas*) e Diagnóstico Real no Painel.
 - [x] **Card 8.4**: Suíte de Testes Automatizados da Fase 8, Kanban no GitHub e Deploy Validado no Render.
 
+---
+
+### 📌 Fase 9: Telegram Copilot Interativo em Tempo Real
+- [x] **Card 9.1**: Motor Telegram Interativo com Botões Inline (`✅ Aprovar`, `❌ Descartar`, `⚡ Refinar Gemini`, `🤖 IA`, `✍️ Proposta`), Comandos (`/menu`, `/status`, `/fila`, `/feed`, `/buscar`, `/logs`, `/resumo`, `/modo`) e Pareamento Automático de `chat_id`.
+- [x] **Card 9.2**: Webhook Público `/api/webhook/telegram`, Alertas Proativos em Tempo Real no Monitor e Modal/Pill **✈️ Telegram** no Painel Web.
+- [x] **Card 9.3**: Testes Automatizados (`test_phase9_telegram.py`), Deploy no Render e Ativação do Webhook Oficial no `@Gabriel99freelasbot`.
+
+
 
 

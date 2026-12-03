@@ -162,6 +162,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             from bot_99freelas.notifier.whatsapp import whatsapp_service
             self._send_json(whatsapp_service._load_config())
 
+        elif path == "/api/telegram/config":
+            from bot_99freelas.notifier.telegram import telegram_notifier
+            self._send_json(telegram_notifier.get_public_config())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -241,6 +245,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if reply:
                 whatsapp_service.send_message(reply, recipient=sender)
             self._send_json({"success": True, "reply": reply})
+            return
+
+        # Webhook público oficial do Telegram Copilot (Fase 9 - Card 9.2)
+        elif parsed.path == "/api/webhook/telegram":
+            from bot_99freelas.notifier.telegram import telegram_notifier
+            res = telegram_notifier.handle_webhook_update(data)
+            self._send_json(res)
             return
 
         # Para todos os demais POSTs, exige autenticação
@@ -415,6 +426,29 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             )
             if pinfo.get("status") == "rejected":
                 db.update_project(project_id, {"status": "approved"})
+            try:
+                from bot_99freelas.notifier.telegram import telegram_notifier
+                if telegram_notifier.enabled:
+                    msg_tg = telegram_notifier.format_proposal_message(
+                        title=proj_obj.title,
+                        client_name=proj_obj.client.name,
+                        budget_min=proj_obj.budget_min,
+                        budget_max=proj_obj.budget_max,
+                        proposals_count=proj_obj.proposals_count,
+                        price=proposal.price,
+                        delivery_days=proposal.delivery_days,
+                        proposal_text=proposal.text,
+                        prop_id=prop_id,
+                        score=float(pinfo.get("score") or 0.0),
+                        project_url=proj_obj.url,
+                        used_gemini=proposal.used_gemini,
+                    )
+                    telegram_notifier.send_message_sync(
+                        msg_tg,
+                        reply_markup=telegram_notifier.proposal_keyboard(prop_id, proj_obj.url),
+                    )
+            except Exception:
+                pass
             monitor_controller.add_log(
                 f"✍️ Proposta #{prop_id} gerada ({'Gemini IA' if proposal.used_gemini else 'Template'}) para '{proj_obj.title}' e enviada para a Fila de Aprovação."
             )
@@ -679,6 +713,51 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "success": ok,
                 "message": "Relatório periódico enviado com sucesso para o WhatsApp!" if ok else "Falha ao enviar relatório pelo WhatsApp."
             })
+
+        elif parsed.path == "/api/telegram/config":
+            from bot_99freelas.notifier.telegram import telegram_notifier
+            telegram_notifier.save_config(data)
+            self._send_json({"success": True, "config": telegram_notifier.get_public_config()})
+
+        elif parsed.path == "/api/telegram/test":
+            from bot_99freelas.notifier.telegram import telegram_notifier
+            if not telegram_notifier.chat_id:
+                self._send_json({
+                    "success": False,
+                    "message": "Chat ID ainda não pareado. Abra o bot no Telegram e clique em Iniciar (/start) primeiro!",
+                }, 400)
+                return
+            text, kb = telegram_notifier._build_menu_response()
+            ok = telegram_notifier.send_message_sync(
+                "🧪 <b>Teste de Conexão — Telegram Copilot Ativo!</b>\n\n" + text,
+                reply_markup=kb,
+                force=True,
+            )
+            self._send_json({
+                "success": ok,
+                "message": "Menu interativo enviado com sucesso para o seu Telegram!" if ok else "Falha ao enviar mensagem para o Telegram.",
+            })
+
+        elif parsed.path == "/api/telegram/setup-webhook":
+            from bot_99freelas.notifier.telegram import telegram_notifier
+            webhook_url = str(data.get("webhook_url", "") or "").strip()
+            if not webhook_url:
+                host_hdr = self.headers.get("Host", "")
+                scheme = "https" if ("onrender.com" in host_hdr or self.headers.get("X-Forwarded-Proto") == "https") else "http"
+                webhook_url = f"{scheme}://{host_hdr}/api/webhook/telegram" if host_hdr else ""
+            if not webhook_url.startswith("https://"):
+                self._send_json({
+                    "success": False,
+                    "message": "O Telegram exige uma URL HTTPS pública (ex.: https://bot-99freelas.onrender.com/api/webhook/telegram).",
+                }, 400)
+                return
+            res = telegram_notifier.setup_webhook(webhook_url)
+            ok = bool(res.get("ok"))
+            self._send_json({
+                "success": ok,
+                "webhook_url": webhook_url,
+                "message": f"Webhook registrado com sucesso em {webhook_url}!" if ok else f"Erro do Telegram: {res.get('description')}",
+            }, 200 if ok else 400)
 
         else:
             self.send_response(404)
