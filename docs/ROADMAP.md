@@ -80,7 +80,7 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 
 ### 📌 Fase 10: Operação Elite 99Freelas (Propostas 1 a 5)
 - [x] **Card 10.1 (Proposta 1)**: Ponte Real de Chat do 99Freelas → Telegram & Respostas com Gemini (`freelas_client.py`, polling real de mensagens, alertas com botões inline `📤 Enviar Resposta IA` / `✨ Reescrever`, `/chat`, `/r` e Caixa Real no Painel Web).
-- [ ] **Card 10.2 (Proposta 2)**: Enriquecimento Real do Projeto + Perfil/Portfólio Pessoal no Gemini.
+- [x] **Card 10.2 (Proposta 2)**: Enriquecimento Real do Projeto + Perfil/Portfólio Pessoal no Gemini (`parse_project_detail_page`, `fetch_and_enrich_project`, aba **👤 Meu Portfólio IA** e injeção automática nos prompts do Gemini).
 - [ ] **Card 10.3 (Proposta 3)**: Persistência Real na Nuvem (Sync em GitHub Gist Privado + `TELEGRAM_CHAT_ID` Fixo).
 - [ ] **Card 10.4 (Proposta 4)**: Acompanhamento Real de `/my-proposals` + Ajuste Rápido de Preço pelo Telegram.
 - [ ] **Card 10.5 (Proposta 5)**: Modo Sniper por Frescor (*Recém-publicado*) + Calibragem de Filtros pelo Telegram.

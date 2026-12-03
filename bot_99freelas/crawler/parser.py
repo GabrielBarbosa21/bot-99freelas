@@ -1,8 +1,9 @@
 """Parser de HTML e feeds de projetos do 99Freelas."""
 
 import re
+import urllib.request
 from html import unescape
-from typing import List, Optional
+from typing import List, Optional, Dict, Any, Tuple
 from bot_99freelas.models.project import Project, ClientProfile, BudgetType
 
 
@@ -105,3 +106,145 @@ class FreelasParser:
                 projects.append(proj)
 
         return projects
+
+    @classmethod
+    def parse_project_detail_page(cls, html_content: str) -> Dict[str, Any]:
+        """Extrai briefing completo, habilidades, tabela de metadados e atividade do cliente na página do projeto (Card 10.2)."""
+        details: Dict[str, Any] = {
+            "description": "",
+            "skills_required": [],
+            "category": "",
+            "subcategory": "",
+            "experience_level": "",
+            "client_last_seen": "",
+            "proposals_count": None,
+            "interested_count": None,
+            "budget_min": None,
+            "budget_max": None,
+            "client_name": "",
+            "client_projects_published": None,
+            "client_projects_awarded": None,
+            "client_rating": None,
+        }
+        if not html_content:
+            return details
+
+        # 1. Descrição completa (sem truncamento do card de listagem)
+        desc_m = re.search(
+            r'class=["\'][^"\']*(?:formatted-text|item-text\s+description)[^"\']*["\'][^>]*>(.*?)</div>',
+            html_content,
+            re.S | re.I,
+        )
+        if desc_m:
+            raw_d = desc_m.group(1).replace("<br/>", "\n").replace("<br>", "\n").replace("<br />", "\n")
+            raw_d = re.sub(r"</p>\s*<p[^>]*>", "\n\n", raw_d, flags=re.I)
+            details["description"] = unescape(re.sub(r"<[^>]+>", "", raw_d)).strip()
+
+        # 2. Habilidades requeridas
+        skills_found: List[str] = []
+        hab_block = re.search(
+            r'<!--\s*Habilidades requeridas\s*-->(.*?)(?:<!--\s*Arquivos|<!--\s*Atividades)',
+            html_content,
+            re.S | re.I,
+        )
+        skill_source = hab_block.group(1) if hab_block else html_content
+        for sm in re.finditer(r'class=["\'][^"\']*habilidade[^"\']*["\'][^>]*>(.*?)</(?:a|span|li)>', skill_source, re.S | re.I):
+            sk = unescape(re.sub(r"<[^>]+>", "", sm.group(1))).strip()
+            if sk and sk not in skills_found:
+                skills_found.append(sk)
+        details["skills_required"] = skills_found
+
+        # 3. Tabela "Informações adicionais"
+        info_rows = re.findall(r"<tr[^>]*>\s*<th[^>]*>(.*?)</th>\s*<td[^>]*>(.*?)</td>\s*</tr>", html_content, re.S | re.I)
+        for th_raw, td_raw in info_rows:
+            th = unescape(re.sub(r"<[^>]+>", "", th_raw)).strip().lower().rstrip(":")
+            td = unescape(re.sub(r"<[^>]+>", "", td_raw)).strip()
+            if not td:
+                continue
+            if th == "categoria":
+                details["category"] = td
+            elif th == "subcategoria":
+                details["subcategory"] = td
+            elif "experi" in th:
+                details["experience_level"] = td
+            elif th == "propostas":
+                m_num = re.search(r"(\d+)", td)
+                if m_num:
+                    details["proposals_count"] = int(m_num.group(1))
+            elif th == "interessados":
+                m_num = re.search(r"(\d+)", td)
+                if m_num:
+                    details["interested_count"] = int(m_num.group(1))
+            elif "orçamento" in th or "orcamento" in th:
+                if "r$" in td.lower():
+                    bmin, bmax = cls.parse_budget_string(td)
+                    details["budget_min"] = bmin
+                    details["budget_max"] = bmax
+            elif "projetos publicados" in th:
+                m_num = re.search(r"(\d+)", td)
+                if m_num:
+                    details["client_projects_published"] = int(m_num.group(1))
+            elif "projetos conclu" in th or "contratad" in th:
+                m_num = re.search(r"(\d+)", td)
+                if m_num:
+                    details["client_projects_awarded"] = int(m_num.group(1))
+
+        # 4. Última visualização do cliente no projeto
+        last_seen_m = re.search(r"Última visualização:\s*</b>\s*([^<\n]+)", html_content, re.I)
+        if last_seen_m:
+            details["client_last_seen"] = unescape(last_seen_m.group(1)).strip()
+
+        # 5. Nota do cliente (se presente)
+        rating_m = re.search(r'data-score=["\']([\d\.]+)["\']', html_content)
+        if rating_m:
+            try:
+                details["client_rating"] = float(rating_m.group(1))
+            except ValueError:
+                pass
+
+        return details
+
+    @classmethod
+    def fetch_and_enrich_project(cls, project: Project, cookie_header: str = "") -> Tuple[Project, Dict[str, Any]]:
+        """Busca a página de detalhes do projeto no 99Freelas e enriquece o objeto Project (Card 10.2)."""
+        if not project.url or not project.url.startswith("http"):
+            return project, {}
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept-Language": "pt-BR,pt;q=0.9",
+        }
+        if cookie_header:
+            headers["Cookie"] = cookie_header
+        try:
+            req = urllib.request.Request(project.url, headers=headers)
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                page_html = resp.read().decode("utf-8", errors="ignore")
+            details = cls.parse_project_detail_page(page_html)
+            updates: Dict[str, Any] = {}
+            if details.get("description") and len(details["description"]) > len(project.description or ""):
+                updates["description"] = details["description"]
+            if details.get("skills_required"):
+                updates["skills_required"] = details["skills_required"]
+            if details.get("category"):
+                updates["category"] = details["category"]
+            if details.get("proposals_count") is not None:
+                updates["proposals_count"] = details["proposals_count"]
+            if details.get("budget_min") is not None:
+                updates["budget_min"] = details["budget_min"]
+            if details.get("budget_max") is not None:
+                updates["budget_max"] = details["budget_max"]
+
+            client_updates: Dict[str, Any] = {}
+            if details.get("client_projects_published") is not None:
+                client_updates["projects_published"] = details["client_projects_published"]
+            if details.get("client_projects_awarded") is not None:
+                client_updates["projects_awarded"] = details["client_projects_awarded"]
+            if details.get("client_rating") is not None:
+                client_updates["rating"] = details["client_rating"]
+            if client_updates:
+                updates["client"] = project.client.model_copy(update=client_updates)
+
+            enriched = project.model_copy(update=updates) if updates else project
+            return enriched, details
+        except Exception:
+            return project, {}

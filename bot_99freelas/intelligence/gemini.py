@@ -217,33 +217,63 @@ class GeminiService:
 
         return None
 
+    @staticmethod
+    def _get_profile_prompt_block() -> str:
+        """Formata o perfil e portfólio real do freelancer cadastrado no banco para injeção nos prompts."""
+        try:
+            from bot_99freelas.storage.db import db
+            prof = db.get_freelancer_profile()
+        except Exception:
+            return ""
+        parts = []
+        if prof.get("name"):
+            parts.append(f"Nome do Freelancer: {prof['name']}")
+        if prof.get("headline"):
+            parts.append(f"Especialidade: {prof['headline']}")
+        if prof.get("bio"):
+            parts.append(f"Resumo Profissional: {prof['bio']}")
+        if prof.get("skills"):
+            parts.append(f"Principais Skills: {prof['skills']}")
+        if prof.get("portfolio_cases"):
+            parts.append(f"Cases Reais / Portfólio:\n{prof['portfolio_cases']}")
+        if prof.get("github_url"):
+            parts.append(f"GitHub/Portfólio: {prof['github_url']}")
+        if prof.get("differentials"):
+            parts.append(f"Diferenciais: {prof['differentials']}")
+        if prof.get("tone_of_voice"):
+            parts.append(f"Tom de Voz Preferido: {prof['tone_of_voice']}")
+        return "\n".join(parts)
+
     def evaluate_project(self, project: Project) -> Optional[Dict[str, Any]]:
         """Avalia cirurgicamente a viabilidade, complexidade e atratividade do projeto com IA."""
         if not self.is_configured():
             return None
 
+        profile_block = self._get_profile_prompt_block()
         system_prompt = (
             "Você é um Engenheiro de Software Sênior e Especialista em Bids Freelance no 99Freelas.\n"
-            "Sua especialidade é desenvolvimento de software, scripts Python, automação, web scraping, bots e APIs.\n"
+            f"Perfil real do freelancer que você representa:\n{profile_block}\n\n"
             "Analise a solicitação do cliente com visão crítica:\n"
-            "1. O orçamento é compatível com a complexidade demandada?\n"
-            "2. Há pegadinhas ou armadilhas de escopo ('sistema igual uber/ifood por 100 reais')?\n"
-            "3. O cliente tem histórico duvidoso ou requisitos vagos demais?\n"
+            "1. O projeto tem alta afinidade com as skills e cases reais do freelancer?\n"
+            "2. O orçamento é compatível com a complexidade demandada?\n"
+            "3. Há pegadinhas ou armadilhas de escopo ('sistema igual uber/ifood por 100 reais')?\n"
             "4. Vale a pena gastar 1 das 3 conexões diárias do freelancer neste projeto?\n\n"
             "Responda estritamente em formato JSON com o seguinte esquema:\n"
             "{\n"
             '  "accepted": true/false,\n'
             '  "score": float de 0 a 100,\n'
             '  "reason": "motivo conciso de 1 frase explicando a decisão",\n'
-            '  "technical_angle": "melhor gancho técnico para abordar o cliente",\n'
+            '  "technical_angle": "melhor gancho técnico e qual case do portfólio citar para o cliente",\n'
             '  "risks": ["lista de riscos identificados"]\n'
             "}"
         )
 
+        skills_str = ", ".join(project.skills_required) if project.skills_required else "Não especificadas"
         user_prompt = (
             f"Projeto: '{project.title}'\n"
-            f"Descrição: {project.description}\n"
-            f"Orçamento Informado: R$ {project.budget_min:.2f} a R$ {project.budget_max:.2f}\n"
+            f"Habilidades Pedidas: {skills_str}\n"
+            f"Descrição Completa: {project.description}\n"
+            f"Orçamento Informado: R$ {project.budget_min or 0:.2f} a R$ {project.budget_max or 0:.2f}\n"
             f"Propostas Concorrentes já enviadas: {project.proposals_count}\n"
             f"Cliente: {project.client.name} (Projetos: {project.client.projects_published}, "
             f"Contratação: {project.client.hiring_rate}%, Nota: {project.client.rating})"
@@ -369,23 +399,28 @@ class GeminiService:
         }
         chosen_guide = style_guides.get(style, style_guides["equilibrada"])
         client_name = project.client.name if project.client.name and project.client.name != "Cliente" else ""
+        profile_block = self._get_profile_prompt_block()
 
         system_prompt = (
-            "Você é um Desenvolvedor de Software Freelancer sênior especialista em Python, Automação, APIs, Web Scraping, Bots e IA no 99Freelas.\n"
+            "Você é um Desenvolvedor de Software Freelancer escrevendo uma proposta real no 99Freelas.\n"
+            f"### SEU PERFIL E PORTFÓLIO REAL (use isso com naturalidade, citando cases relevantes quando fizer sentido):\n{profile_block}\n\n"
             "Escreva uma proposta pronta para envio em português do Brasil.\n"
             f"{chosen_guide}\n"
             "Regras obrigatórias:\n"
-            "1. Cite elementos concretos do título/descrição do projeto (nunca pareça texto genérico de copiar-e-colar).\n"
-            "2. NÃO use placeholders como [Seu Nome], [Empresa] ou [Link].\n"
-            "3. Inclua claramente o valor de investimento e o prazo informados, além de suporte/garantia de 7 dias pós-entrega.\n"
-            "4. Proteja o escopo de forma elegante (extras futuros podem ser combinados à parte).\n"
-            "5. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas."
+            "1. Cite elementos concretos do título/descrição/habilidades do projeto (nunca pareça texto genérico).\n"
+            "2. Quando algum case do seu portfólio tiver relação com o projeto, mencione brevemente como prova real de experiência.\n"
+            "3. NÃO use placeholders como [Seu Nome], [Empresa] ou [Link]. Assine naturalmente se desejar.\n"
+            "4. Inclua claramente o valor de investimento e o prazo informados, além de suporte/garantia pós-entrega.\n"
+            "5. Proteja o escopo de forma elegante (extras futuros podem ser combinados à parte).\n"
+            "6. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas."
         )
 
+        skills_str = ", ".join(project.skills_required) if project.skills_required else "Não especificadas"
         prompt_parts = [
             f"Cliente: {client_name or 'Não informado'}",
             f"Título do Projeto: {project.title}",
-            f"Descrição do Projeto: {project.description or project.title}",
+            f"Habilidades Pedidas: {skills_str}",
+            f"Descrição Completa do Projeto: {project.description or project.title}",
             f"Orçamento do Anúncio: R$ {project.budget_min or 0:.2f} a R$ {project.budget_max or 0:.2f}",
             f"Concorrência atual: {project.proposals_count} propostas",
             f"Valor da nossa proposta: R$ {price:.2f}",

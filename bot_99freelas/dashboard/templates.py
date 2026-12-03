@@ -203,6 +203,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 <span>💬 Chat 99Freelas & IA</span>
                 <span id="tab-chat-badge" class="bg-sky-500/20 text-sky-300 text-[10px] px-1.5 py-0.2 rounded-full font-bold">0</span>
             </button>
+            <button onclick="switchTab('tab-profile')" id="nav-tab-profile" class="px-4 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition flex items-center space-x-1.5">
+                <span>👤 Meu Portfólio IA</span>
+            </button>
         </div>
 
         <!-- Conteúdo das Abas -->
@@ -483,6 +486,61 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 </div>
             </div>
         </section>
+
+        <!-- ABA 7: MEU PERFIL & PORTFÓLIO PARA O GEMINI (Card 10.2) -->
+        <section id="tab-profile" class="tab-content hidden space-y-4">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                    <h2 class="text-sm font-bold text-white">👤 Meu Perfil & Portfólio (Cérebro do Gemini)</h2>
+                    <p class="text-xs text-slate-400">O Gemini usa estes dados reais para avaliar compatibilidade e citar seus cases verdadeiros em cada proposta.</p>
+                </div>
+                <button onclick="saveFreelancerProfile()" class="text-xs bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-4 py-2 rounded-lg transition shadow">
+                    💾 Salvar Perfil & Portfólio
+                </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-3">
+                    <div>
+                        <label class="block font-semibold text-slate-300 mb-1">Seu Nome / Assinatura</label>
+                        <input type="text" id="prof-name" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-100 focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-300 mb-1">Título / Especialidade Principal</label>
+                        <input type="text" id="prof-headline" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-100 focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-300 mb-1">Principais Skills / Stack</label>
+                        <textarea id="prof-skills" rows="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-100 focus:outline-none focus:border-indigo-500"></textarea>
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-300 mb-1">Link GitHub / Portfólio</label>
+                        <input type="text" id="prof-github" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-100 font-mono-code focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-3">
+                    <div>
+                        <label class="block font-semibold text-emerald-300 mb-1">🏆 Cases Reais / Projetos Já Feitos</label>
+                        <textarea id="prof-cases" rows="4" placeholder="- Projeto X com resultado Y..." class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-100 focus:outline-none focus:border-emerald-500"></textarea>
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-300 mb-1">Resumo Profissional (Bio)</label>
+                        <textarea id="prof-bio" rows="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-100 focus:outline-none focus:border-indigo-500"></textarea>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block font-semibold text-slate-300 mb-1">Diferenciais</label>
+                            <input type="text" id="prof-differentials" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-100 focus:outline-none focus:border-indigo-500">
+                        </div>
+                        <div>
+                            <label class="block font-semibold text-slate-300 mb-1">Tom de Voz</label>
+                            <input type="text" id="prof-tone" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-100 focus:outline-none focus:border-indigo-500">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
     </main>
 
     <!-- MODAL: VER / EDITAR PROPOSTA PENDENTE -->
@@ -621,6 +679,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     Abrir no 99Freelas ↗
                 </a>
                 <div class="flex items-center flex-wrap gap-2">
+                    <button id="btn-detail-enrich" onclick="enrichCurrentProject()" class="bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 font-semibold px-3 py-1.5 rounded-lg transition">
+                        📄 Ler Página Completa
+                    </button>
                     <button id="btn-detail-analyze-ai" onclick="analyzeCurrentProjectAI()" class="bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold px-3 py-1.5 rounded-lg transition">
                         🤖 Analisar com Gemini
                     </button>
@@ -1381,6 +1442,67 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             await analyzeProjectAI(currentDetailProjectId);
         }
 
+        async function enrichCurrentProject() {
+            if (!currentDetailProjectId) return;
+            showToast('📄 Lendo página completa do projeto no 99Freelas...', 'info');
+            try {
+                const res = await fetch('/api/projects/enrich', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({project_id: currentDetailProjectId})
+                }).then(r => r.json());
+                if (res.success && res.project) {
+                    await fetchData();
+                    openProjectModal(currentDetailProjectId);
+                    showToast('✅ Briefing completo e detalhes carregados!', 'success');
+                } else {
+                    showToast(res.error || 'Falha ao enriquecer projeto.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        async function fetchFreelancerProfile() {
+            try {
+                const prof = await fetch('/api/profile').then(r => r.json());
+                const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+                setVal('prof-name', prof.name);
+                setVal('prof-headline', prof.headline);
+                setVal('prof-skills', prof.skills);
+                setVal('prof-github', prof.github_url);
+                setVal('prof-cases', prof.portfolio_cases);
+                setVal('prof-bio', prof.bio);
+                setVal('prof-differentials', prof.differentials);
+                setVal('prof-tone', prof.tone_of_voice);
+            } catch (e) {
+                console.error("Erro ao carregar perfil:", e);
+            }
+        }
+
+        async function saveFreelancerProfile() {
+            const getVal = (id) => (document.getElementById(id)?.value || '').trim();
+            try {
+                const res = await fetch('/api/profile', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        name: getVal('prof-name'),
+                        headline: getVal('prof-headline'),
+                        skills: getVal('prof-skills'),
+                        github_url: getVal('prof-github'),
+                        portfolio_cases: getVal('prof-cases'),
+                        bio: getVal('prof-bio'),
+                        differentials: getVal('prof-differentials'),
+                        tone_of_voice: getVal('prof-tone'),
+                    })
+                }).then(r => r.json());
+                showToast(res.message || 'Perfil salvo!', res.success ? 'success' : 'error');
+            } catch (e) {
+                showToast('Erro ao salvar perfil: ' + e.message, 'error');
+            }
+        }
+
         async function createProposalFromProject(projectId) {
             showToast('✍️ Gerando proposta personalizada com Gemini IA...', 'info');
             try {
@@ -2137,6 +2259,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         fetchSearchConfig();
         fetchWhatsAppConfig();
         fetchTelegramConfig();
+        fetchFreelancerProfile();
         setInterval(fetchData, 10000);
         setInterval(fetchMonitorState, 3000);
     </script>

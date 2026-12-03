@@ -256,7 +256,37 @@ class FreelasMonitor:
             self.log("   ⚠️ Limite diário de conexões atingido! Guardado no banco para amanhã.")
             return "approved"
 
-        # 4. Precificação e Geração de Proposta Contextualizada (com Gemini se configurado)
+        # 3.5 Enriquecimento real da página de detalhes antes de gerar proposta com Gemini (Card 10.2)
+        try:
+            cookie_hdr = session_manager.get_cookie_header() or ""
+            project, extra_details = FreelasParser.fetch_and_enrich_project(project, cookie_header=cookie_hdr)
+            if extra_details:
+                db.record_project(
+                    project_id=project.id,
+                    url=project.url,
+                    title=project.title,
+                    budget_min=project.budget_min,
+                    budget_max=project.budget_max,
+                    proposals_count=project.proposals_count,
+                    client_name=project.client.name,
+                    score=eval_result.score,
+                    status=status,
+                    reasons=reasons_text,
+                    description=project.description,
+                    category=project.category,
+                    matched_tags=eval_result.matched_tags,
+                    warnings=eval_result.warnings,
+                    ai_analysis=eval_result.ai_analysis,
+                    skills_required=project.skills_required,
+                    subcategory=extra_details.get("subcategory", ""),
+                    experience_level=extra_details.get("experience_level", ""),
+                    client_last_seen=extra_details.get("client_last_seen", ""),
+                    enriched=True,
+                )
+        except Exception:
+            pass
+
+        # 4. Precificação e Geração de Proposta Contextualizada (com Gemini + Portfólio real)
         pricing = self.pricing_calc.calculate(project)
         tech_angle = (eval_result.ai_analysis or {}).get("technical_angle", "")
         proposal = self.proposal_gen.generate(project, pricing=pricing, technical_angle=tech_angle)

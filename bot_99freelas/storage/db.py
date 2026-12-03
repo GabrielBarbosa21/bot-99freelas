@@ -86,6 +86,11 @@ class Database:
         warnings: Optional[List[str]] = None,
         ai_analysis: Optional[Dict[str, Any]] = None,
         source_url: str = "",
+        skills_required: Optional[List[str]] = None,
+        subcategory: str = "",
+        experience_level: str = "",
+        client_last_seen: str = "",
+        enriched: bool = False,
     ) -> None:
         """Salva ou atualiza informações detalhadas do projeto no histórico."""
         projects = self._data.setdefault("projects", {})
@@ -97,6 +102,11 @@ class Database:
             "title": title,
             "description": description or existing.get("description", ""),
             "category": category or existing.get("category", ""),
+            "subcategory": subcategory or existing.get("subcategory", ""),
+            "experience_level": experience_level or existing.get("experience_level", ""),
+            "client_last_seen": client_last_seen or existing.get("client_last_seen", ""),
+            "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
+            "enriched": bool(enriched or existing.get("enriched", False)),
             "budget_min": budget_min,
             "budget_max": budget_max,
             "proposals_count": proposals_count,
@@ -367,6 +377,38 @@ class Database:
                 pass
 
         self._data["search_config"] = current
+        self._save()
+        return current
+
+    def get_freelancer_profile(self) -> Dict[str, Any]:
+        """Retorna o perfil e portfólio real do freelancer injetado nos prompts do Gemini (Card 10.2)."""
+        saved = self._data.get("freelancer_profile", {})
+        defaults = {
+            "name": "Gabriel Barbosa",
+            "headline": "Desenvolvedor Python, Automação, APIs, Web Scraping, Bots & Inteligência Artificial",
+            "bio": (
+                "Desenvolvedor focado em soluções rápidas, código limpo e automações que geram resultado prático. "
+                "Experiência em Python, FastAPI, bots (Telegram/WhatsApp), integração de APIs, agentes de IA (Gemini/OpenAI), "
+                "web scraping (Playwright/Selenium) e automação de processos."
+            ),
+            "skills": "Python, Automação, APIs REST, FastAPI, Bots Telegram/WhatsApp, Agentes de IA (Gemini/LLMs), Web Scraping, Playwright, Docker, Integrações",
+            "portfolio_cases": (
+                "- Sistema de Automação e Monitoramento 24/7 com IA Gemini, painel web em tempo real e controle bidirecional via Telegram.\n"
+                "- Integrações de webhooks, APIs externas, automação de planilhas/ERPs e web scrapers resilientes."
+            ),
+            "github_url": "https://github.com/GabrielBarbosa21",
+            "differentials": "Comunicação clara e rápida, entrega testada em etapas, código organizado e 7 dias de suporte pós-entrega.",
+            "tone_of_voice": "Consultivo, direto, humano e confiante (sem clichês de robô).",
+        }
+        return {**defaults, **{k: v for k, v in saved.items() if v is not None}}
+
+    def save_freelancer_profile(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Persiste o perfil e portfólio pessoal do freelancer."""
+        current = self.get_freelancer_profile()
+        for key in ("name", "headline", "bio", "skills", "portfolio_cases", "github_url", "differentials", "tone_of_voice"):
+            if key in updates and updates[key] is not None:
+                current[key] = str(updates[key]).strip()
+        self._data["freelancer_profile"] = current
         self._save()
         return current
 

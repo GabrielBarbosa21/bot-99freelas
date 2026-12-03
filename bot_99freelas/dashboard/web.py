@@ -170,6 +170,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             from bot_99freelas.chat.monitor import chat_monitor
             self._send_json(chat_monitor.get_conversations())
 
+        elif path == "/api/profile":
+            self._send_json(db.get_freelancer_profile())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -367,18 +370,41 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 budget_min=pinfo.get("budget_min"),
                 budget_max=pinfo.get("budget_max"),
                 proposals_count=int(pinfo.get("proposals_count", 0)),
+                skills_required=pinfo.get("skills_required") or [],
                 client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
             )
+            # Enriquecimento automático da página completa antes da análise Gemini (Card 10.2)
+            extra_details = {}
+            if not pinfo.get("enriched"):
+                try:
+                    from bot_99freelas.crawler.parser import FreelasParser
+                    from bot_99freelas.crawler.session import session_manager
+                    proj_obj, extra_details = FreelasParser.fetch_and_enrich_project(
+                        proj_obj, cookie_header=session_manager.get_cookie_header() or ""
+                    )
+                except Exception:
+                    pass
             ev = ProjectFilter().evaluate(proj_obj, force_ai=True)
             new_status = "approved" if ev.accepted else (pinfo.get("status") if pinfo.get("status") == "proposal_sent" else "rejected")
-            updated = db.update_project(project_id, {
+            upd_fields = {
                 "score": ev.score,
                 "status": new_status,
                 "reasons": "; ".join(ev.reasons),
                 "matched_tags": ev.matched_tags,
                 "warnings": ev.warnings,
                 "ai_analysis": ev.ai_analysis,
-            })
+                "description": proj_obj.description,
+                "skills_required": proj_obj.skills_required,
+                "proposals_count": proj_obj.proposals_count,
+            }
+            if extra_details:
+                upd_fields.update({
+                    "subcategory": extra_details.get("subcategory", ""),
+                    "experience_level": extra_details.get("experience_level", ""),
+                    "client_last_seen": extra_details.get("client_last_seen", ""),
+                    "enriched": True,
+                })
+            updated = db.update_project(project_id, upd_fields)
             monitor_controller.add_log(
                 f"🤖 Análise Gemini sob demanda para '{proj_obj.title}': Score {ev.score:.0f}/100 ({new_status})."
             )
@@ -797,6 +823,59 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "message": msg,
                 "error": "" if ok else msg,
             }, 200 if ok else 400)
+
+        elif parsed.path == "/api/profile":
+            saved = db.save_freelancer_profile(data)
+            self._send_json({
+                "success": True,
+                "profile": saved,
+                "message": "Perfil e portfólio salvos! O Gemini já usará esses dados nas próximas análises e propostas.",
+            })
+
+        elif parsed.path == "/api/projects/enrich":
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.crawler.parser import FreelasParser
+            from bot_99freelas.crawler.session import session_manager
+
+            project_id = str(data.get("project_id", "")).strip()
+            pinfo = db.get_project(project_id)
+            if not pinfo:
+                self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
+                return
+
+            proj_obj = Project(
+                id=project_id,
+                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
+                title=pinfo.get("title") or "Projeto 99Freelas",
+                description=pinfo.get("description") or "",
+                category=pinfo.get("category") or "Web, Mobile e Software",
+                budget_min=pinfo.get("budget_min"),
+                budget_max=pinfo.get("budget_max"),
+                proposals_count=int(pinfo.get("proposals_count", 0)),
+                skills_required=pinfo.get("skills_required") or [],
+                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+            )
+            enriched_proj, details = FreelasParser.fetch_and_enrich_project(
+                proj_obj, cookie_header=session_manager.get_cookie_header() or ""
+            )
+            updated = db.update_project(project_id, {
+                "description": enriched_proj.description,
+                "skills_required": enriched_proj.skills_required,
+                "category": enriched_proj.category,
+                "subcategory": details.get("subcategory", ""),
+                "experience_level": details.get("experience_level", ""),
+                "client_last_seen": details.get("client_last_seen", ""),
+                "proposals_count": enriched_proj.proposals_count,
+                "budget_min": enriched_proj.budget_min,
+                "budget_max": enriched_proj.budget_max,
+                "enriched": True,
+            })
+            self._send_json({
+                "success": True,
+                "project": updated,
+                "details": details,
+                "message": "Detalhes completos do projeto carregados do 99Freelas!",
+            })
 
         else:
             self.send_response(404)
