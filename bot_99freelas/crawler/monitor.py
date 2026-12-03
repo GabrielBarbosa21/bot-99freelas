@@ -348,6 +348,16 @@ class FreelasMonitor:
             except Exception as e:
                 self.log(f"⚠️ Aviso alerta Telegram: {e}", level="warning")
 
+        # Sincronização contínua da caixa de mensagens real do 99Freelas (Card 10.1)
+        try:
+            from bot_99freelas.chat.monitor import chat_monitor
+            chat_res = await chat_monitor.sync_and_notify()
+            new_msgs = chat_res.get("new_client_messages", 0)
+            if new_msgs > 0:
+                self.log(f"💬 {new_msgs} nova(s) mensagem(ns) de cliente detectada(s) no chat do 99Freelas!")
+        except Exception as e:
+            self.log(f"⚠️ Aviso monitoramento de chat: {e}", level="warning")
+
         return summary
 
     async def run_loop(self, single_run: bool = False) -> None:

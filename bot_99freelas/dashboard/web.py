@@ -166,6 +166,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             from bot_99freelas.notifier.telegram import telegram_notifier
             self._send_json(telegram_notifier.get_public_config())
 
+        elif path == "/api/chat/conversations":
+            from bot_99freelas.chat.monitor import chat_monitor
+            self._send_json(chat_monitor.get_conversations())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -757,6 +761,41 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "success": ok,
                 "webhook_url": webhook_url,
                 "message": f"Webhook registrado com sucesso em {webhook_url}!" if ok else f"Erro do Telegram: {res.get('description')}",
+            }, 200 if ok else 400)
+
+        elif parsed.path == "/api/chat/sync":
+            import asyncio
+            from bot_99freelas.chat.monitor import chat_monitor
+            res = asyncio.run(chat_monitor.sync_and_notify())
+            self._send_json({
+                "success": True,
+                **res,
+                "conversations": chat_monitor.get_conversations(),
+                "message": f"Chat sincronizado: {res['conversations_total']} conversas ({res['new_client_messages']} nova(s) de cliente).",
+            })
+
+        elif parsed.path == "/api/chat/suggest":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            style_hint = str(data.get("style_hint", "") or "").strip()
+            ok, reply, used_gemini = chat_monitor.suggest_reply_for_conversation(conv_id, style_hint=style_hint)
+            self._send_json({
+                "success": ok,
+                "conversation_id": conv_id,
+                "reply": reply if ok else "",
+                "used_gemini": used_gemini,
+                "error": "" if ok else reply,
+            }, 200 if ok else 404)
+
+        elif parsed.path == "/api/chat/reply":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            reply_text = str(data.get("text", "") or "").strip()
+            ok, msg = chat_monitor.send_reply_to_freelas(reply_text, conversation_id=conv_id)
+            self._send_json({
+                "success": ok,
+                "message": msg,
+                "error": "" if ok else msg,
             }, 200 if ok else 400)
 
         else:

@@ -25,6 +25,10 @@ class ChatMessage(BaseModel):
     text: str
     timestamp: Optional[datetime] = None
     is_client: bool = True
+    is_from_me: bool = False
+    conversation_id: str = ""
+    project_title: str = ""
+    chat_url: str = ""
 
 
 class IntentAnalysis(BaseModel):

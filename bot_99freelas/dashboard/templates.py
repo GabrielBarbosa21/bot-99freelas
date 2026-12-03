@@ -200,7 +200,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 <span>🎯 Filtros de Busca</span>
             </button>
             <button onclick="switchTab('tab-chat')" id="nav-tab-chat" class="px-4 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition flex items-center space-x-1.5">
-                <span>💬 Teste Chat IA</span>
+                <span>💬 Chat 99Freelas & IA</span>
+                <span id="tab-chat-badge" class="bg-sky-500/20 text-sky-300 text-[10px] px-1.5 py-0.2 rounded-full font-bold">0</span>
             </button>
         </div>
 
@@ -336,12 +337,32 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
         </section>
 
-        <!-- ABA 5: CHAT IA PLAYGROUND -->
-        <section id="tab-chat" class="tab-content hidden space-y-4">
-            <div class="max-w-2xl mx-auto bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
+        <!-- ABA 5: CHAT REAL DO 99FREELAS + PLAYGROUND IA (Card 10.1) -->
+        <section id="tab-chat" class="tab-content hidden space-y-6">
+            <!-- Caixa de Conversas Reais do 99Freelas -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                        <h2 class="text-sm font-bold text-white">💬 Conversas Reais no 99Freelas</h2>
+                        <p class="text-xs text-slate-400">Acompanhe mensagens de clientes em tempo real, gere sugestões com Gemini e responda direto daqui ou pelo Telegram.</p>
+                    </div>
+                    <button id="btn-sync-chat" onclick="syncFreelasChat()" class="text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition shadow">
+                        🔄 Sincronizar Chat 99F
+                    </button>
+                </div>
+
+                <div id="real-chat-list" class="space-y-3">
+                    <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">
+                        Clique em <strong>🔄 Sincronizar Chat 99F</strong> para carregar suas conversas do 99Freelas.
+                    </div>
+                </div>
+            </div>
+
+            <!-- Simulador / Playground IA -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
                 <div>
-                    <h2 class="text-sm font-bold text-white">Testar Assistente de Chat IA</h2>
-                    <p class="text-xs text-slate-400">Simule uma mensagem de cliente para validar a resposta consultiva e defesa de escopo.</p>
+                    <h2 class="text-sm font-bold text-white">🧪 Simulador de Respostas IA (Playground)</h2>
+                    <p class="text-xs text-slate-400">Simule uma mensagem de cliente para testar a resposta consultiva e defesa de escopo.</p>
                 </div>
 
                 <div class="space-y-2">
@@ -865,12 +886,118 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 const kanban = await fetch('/api/kanban').then(r => r.json());
                 renderKanban(kanban);
 
-                // Checa Sessão 99Freelas e Gemini IA
+                // Checa Sessão 99Freelas, Gemini IA e Chat Real
                 const sess = await fetch('/api/auth/status').then(r => r.json());
                 updateSessionBadge(sess);
                 await fetchAIStatus();
+                await fetchRealConversations();
             } catch (err) {
                 console.error("Erro na busca de dados:", err);
+            }
+        }
+
+        async function fetchRealConversations() {
+            try {
+                const convs = await fetch('/api/chat/conversations').then(r => r.json());
+                renderRealConversations(convs || []);
+            } catch (e) {
+                console.error("Erro ao carregar conversas:", e);
+            }
+        }
+
+        async function syncFreelasChat() {
+            const btn = document.getElementById('btn-sync-chat');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Sincronizando...'; }
+            showToast('🔄 Buscando conversas recentes no 99Freelas...', 'info');
+            try {
+                const res = await fetch('/api/chat/sync', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }).then(r => r.json());
+                renderRealConversations(res.conversations || []);
+                showToast(res.message || 'Chat sincronizado!', 'success');
+            } catch (e) {
+                showToast('Erro ao sincronizar chat: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🔄 Sincronizar Chat 99F'; }
+            }
+        }
+
+        function renderRealConversations(convs) {
+            const box = document.getElementById('real-chat-list');
+            const badge = document.getElementById('tab-chat-badge');
+            if (badge) badge.textContent = convs.length;
+            if (!box) return;
+            if (!convs.length) {
+                box.innerHTML = '<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">Nenhuma conversa carregada ainda. Clique em <strong>🔄 Sincronizar Chat 99F</strong>.</div>';
+                return;
+            }
+            box.innerHTML = convs.slice(0, 15).map(c => {
+                const cid = escapeHtml(String(c.conversation_id || ''));
+                const isUnread = !c.read && !c.sent_by_me;
+                const pill = isUnread
+                    ? '<span class="bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] px-2 py-0.5 rounded-full font-semibold">🔴 Nova do Cliente</span>'
+                    : (c.sent_by_me
+                        ? '<span class="bg-slate-800 text-slate-400 border border-slate-700 text-[10px] px-2 py-0.5 rounded-full">Você respondeu</span>'
+                        : '<span class="bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] px-2 py-0.5 rounded-full">Cliente</span>');
+                return `
+                    <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                        <div class="flex items-start justify-between flex-wrap gap-2">
+                            <div class="space-y-0.5">
+                                <div class="flex items-center flex-wrap gap-2">
+                                    ${pill}
+                                    <span class="font-semibold text-xs text-slate-100">${escapeHtml(c.project_title || 'Projeto 99Freelas')}</span>
+                                </div>
+                                <div class="text-[11px] text-slate-400">👤 ${escapeHtml(c.sender_name || 'Cliente')} • Conversa #${cid}</div>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <button onclick="suggestChatReply('${cid}')" class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/30 px-2.5 py-1 rounded-lg transition">✨ Sugerir Gemini</button>
+                                <a href="${c.chat_url || '#'}" target="_blank" class="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium">Abrir ↗</a>
+                            </div>
+                        </div>
+                        <div class="text-xs text-slate-300 bg-slate-900/80 border border-slate-800/80 rounded-lg p-2.5 whitespace-pre-wrap">${escapeHtml(c.last_text || '')}</div>
+                        <div class="flex items-center gap-2">
+                            <input type="text" id="chat-reply-input-${cid}" value="${escapeHtml(c.suggested_reply || '')}" placeholder="Digite sua resposta ou clique em ✨ Sugerir Gemini..."
+                                class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+                            <button onclick="sendChatReply('${cid}')" class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3 py-1.5 rounded-lg transition">📤 Enviar</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function suggestChatReply(convId) {
+            showToast('✨ Gemini elaborando resposta consultiva...', 'info');
+            try {
+                const res = await fetch('/api/chat/suggest', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({conversation_id: convId})
+                }).then(r => r.json());
+                if (res.success) {
+                    const inp = document.getElementById('chat-reply-input-' + convId);
+                    if (inp) inp.value = res.reply;
+                    showToast(res.used_gemini ? '✨ Resposta sugerida pelo Gemini!' : '🤖 Resposta sugerida (fallback).', 'success');
+                } else {
+                    showToast(res.error || 'Erro ao gerar sugestão.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        async function sendChatReply(convId) {
+            const inp = document.getElementById('chat-reply-input-' + convId);
+            const text = (inp?.value || '').trim();
+            if (!text) return showToast('Digite uma mensagem antes de enviar.', 'warning');
+            if (!confirm('Confirmar envio desta mensagem no chat do 99Freelas?')) return;
+            try {
+                const res = await fetch('/api/chat/reply', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({conversation_id: convId, text: text})
+                }).then(r => r.json());
+                showToast(res.message || (res.success ? 'Enviado!' : 'Erro ao enviar'), res.success ? 'success' : 'error');
+                if (res.success) fetchRealConversations();
+            } catch (e) {
+                showToast('Erro ao enviar mensagem: ' + e.message, 'error');
             }
         }
 

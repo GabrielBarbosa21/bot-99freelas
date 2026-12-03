@@ -245,6 +245,7 @@ class TelegramNotifier:
             {"command": "menu", "description": "Abrir painel de botões rápidos"},
             {"command": "status", "description": "Ver status ao vivo, modo e conexões"},
             {"command": "fila", "description": "Propostas aguardando aprovação"},
+            {"command": "chat", "description": "Ver conversas reais do 99Freelas"},
             {"command": "feed", "description": "Últimos projetos encontrados no 99Freelas"},
             {"command": "buscar", "description": "Disparar varredura imediata no 99Freelas"},
             {"command": "logs", "description": "Ver o que o bot está fazendo agora"},
@@ -265,15 +266,16 @@ class TelegramNotifier:
                     {"text": "📋 Fila de Aprovação", "callback_data": "cmd:fila"},
                 ],
                 [
-                    {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
+                    {"text": "💬 Conversas 99F", "callback_data": "cmd:chat"},
                     {"text": "📡 Feed Recente", "callback_data": "cmd:feed"},
                 ],
                 [
+                    {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
                     {"text": "🖥️ Logs ao Vivo", "callback_data": "cmd:logs"},
-                    {"text": "📈 Resumo 1h", "callback_data": "cmd:resumo"},
                 ],
                 [
-                    {"text": "⚙️ Modo LIVE / DRY-RUN", "callback_data": "cmd:modo"},
+                    {"text": "📈 Resumo 1h", "callback_data": "cmd:resumo"},
+                    {"text": "⚙️ LIVE / DRY-RUN", "callback_data": "cmd:modo"},
                 ],
             ]
         }
@@ -518,6 +520,49 @@ class TelegramNotifier:
         ])
         return "\n".join(lines), {"inline_keyboard": kb_rows}
 
+    def _build_chat_response(self) -> tuple[str, Dict[str, Any]]:
+        import asyncio
+        from bot_99freelas.chat.monitor import chat_monitor
+
+        convs = chat_monitor.get_conversations()
+        if not convs:
+            try:
+                asyncio.run(chat_monitor.fetch_incoming_messages())
+                convs = chat_monitor.get_conversations()
+            except Exception:
+                pass
+
+        recent = convs[:5]
+        if not recent:
+            return (
+                "💬 <b>Nenhuma conversa encontrada no 99Freelas ainda.</b>\nQuando clientes responderem suas propostas, elas aparecerão aqui em tempo real!",
+                self.main_menu_keyboard(),
+            )
+
+        lines = ["💬 <b>CONVERSAS RECENTES NO 99FREELAS</b>\n"]
+        kb_rows: List[List[Dict[str, Any]]] = []
+        for idx, c in enumerate(recent, 1):
+            cid = str(c.get("conversation_id", ""))
+            who = "Você" if c.get("sent_by_me") else (c.get("sender_name") or "Cliente")
+            unread = "🔴 " if (not c.get("read") and not c.get("sent_by_me")) else ""
+            snippet = (c.get("last_text") or "")[:95]
+            lines.append(
+                f"{idx}. {unread}<b>{_esc((c.get('project_title') or 'Conversa')[:52])}</b>\n"
+                f"   👤 {_esc(c.get('sender_name') or 'Cliente')} | ID: <code>{_esc(cid)}</code>\n"
+                f"   <i>{_esc(who)}: {_esc(snippet)}</i>"
+            )
+            kb_rows.append([
+                {"text": f"✨ Responder IA #{idx}", "callback_data": f"chat_regen:{cid}"},
+                {"text": f"🔗 Abrir #{idx}", "url": c.get("chat_url") or f"https://www.99freelas.com.br/talk/{cid}"},
+            ])
+
+        lines.append("\n💡 Para responder manualmente: <code>/r &lt;id&gt; sua mensagem</code>")
+        kb_rows.append([
+            {"text": "🔄 Atualizar Chat", "callback_data": "cmd:chat"},
+            {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+        ])
+        return "\n".join(lines), {"inline_keyboard": kb_rows}
+
     def _build_modo_response(self) -> tuple[str, Dict[str, Any]]:
         is_dry = settings.PROPOSAL_DRY_RUN
         text = (
@@ -655,6 +700,26 @@ class TelegramNotifier:
             self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "command": "feed"}
 
+        if cmd in ("/chat", "chat", "/conversas"):
+            text, kb = self._build_chat_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "chat"}
+
+        if cmd in ("/r", "/responder"):
+            from bot_99freelas.chat.monitor import chat_monitor
+            if len(parts) < 3:
+                self.send_message_sync(
+                    "⚠️ Use: <code>/r &lt;id_conversa&gt; sua mensagem</code>\nVeja os IDs em /chat.",
+                    chat_id=chat_id,
+                    force=True,
+                )
+                return {"ok": False, "command": "responder"}
+            conv_id = parts[1].strip()
+            reply_body = raw_text.strip().split(None, 2)[2].strip()
+            ok, msg = chat_monitor.send_reply_to_freelas(reply_body, conversation_id=conv_id)
+            self.send_message_sync(f"{'📤' if ok else '❌'} {_esc(msg)}", chat_id=chat_id, force=True)
+            return {"ok": True, "command": "responder", "sent": ok}
+
         if cmd in ("/logs", "logs"):
             text, kb = self._build_logs_response()
             self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
@@ -731,6 +796,7 @@ class TelegramNotifier:
                     "menu": self._build_menu_response,
                     "status": self._build_status_response,
                     "feed": self._build_feed_response,
+                    "chat": self._build_chat_response,
                     "logs": self._build_logs_response,
                     "resumo": self._build_resumo_response,
                     "modo": self._build_modo_response,
@@ -936,6 +1002,64 @@ class TelegramNotifier:
             kb = self.proposal_keyboard(prop_id, proj_obj.url)
             self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "action": "propose", "proposal_id": prop_id}
+
+        # Enviar resposta IA sugerida no chat do 99Freelas (Card 10.1)
+        if data.startswith("chat_send:"):
+            conv_id = data.split(":", 1)[1].strip()
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv = db._data.get("chat_conversations", {}).get(conv_id, {})
+            suggested = (conv.get("suggested_reply") or "").strip()
+            if not suggested:
+                if cq_id:
+                    self.answer_callback_query(cq_id, "Nenhuma resposta sugerida salva. Toque em Reescrever.", show_alert=True)
+                return {"ok": False, "action": "chat_send"}
+            ok, msg = chat_monitor.send_reply_to_freelas(suggested, conversation_id=conv_id)
+            if cq_id:
+                self.answer_callback_query(cq_id, "Enviada no 99Freelas!" if ok else "Falha ao enviar", show_alert=not ok)
+            res_text = f"{'📤' if ok else '❌'} <b>Conversa #{_esc(conv_id)}</b>\n{_esc(msg)}"
+            if msg_id and ok:
+                self.edit_message_text(chat_id, msg_id, res_text, reply_markup=self.main_menu_keyboard())
+            else:
+                self.send_message_sync(res_text, chat_id=chat_id, force=True)
+            return {"ok": True, "action": "chat_send", "sent": ok}
+
+        # Gerar / reescrever sugestão de resposta com Gemini para conversa (Card 10.1)
+        if data.startswith("chat_regen:"):
+            conv_id = data.split(":", 1)[1].strip()
+            if cq_id:
+                self.answer_callback_query(cq_id, "✨ Gemini preparando resposta...")
+            from bot_99freelas.chat.monitor import chat_monitor
+            ok, reply, used_gemini = chat_monitor.suggest_reply_for_conversation(conv_id)
+            if not ok:
+                self.send_message_sync(f"❌ {_esc(reply)}", chat_id=chat_id, force=True)
+                return {"ok": False, "action": "chat_regen"}
+            conv = db._data.get("chat_conversations", {}).get(conv_id, {})
+            chat_url = conv.get("chat_url") or f"https://www.99freelas.com.br/talk/{conv_id}"
+            ai_tag = "✨ Gemini IA" if used_gemini else "🤖 Sugestão"
+            msg = (
+                f"💬 <b>RESPOSTA PRONTA — Conversa #{_esc(conv_id)}</b>\n"
+                f"<i>{ai_tag}</i>\n\n"
+                f"📌 <b>{_esc(conv.get('project_title') or 'Projeto 99Freelas')}</b>\n"
+                f"👤 Cliente: {_esc(conv.get('sender_name') or 'Cliente')}\n"
+                f"📩 Última mensagem: <i>{_esc((conv.get('last_text') or '')[:400])}</i>\n\n"
+                f"💡 <b>Resposta Sugerida:</b>\n"
+                f"<pre>{_esc(reply[:1800])}</pre>\n\n"
+                f"Ou edite manualmente: <code>/r {_esc(conv_id)} sua mensagem</code>"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": "📤 Enviar Resposta IA", "callback_data": f"chat_send:{conv_id}"},
+                        {"text": "✨ Reescrever", "callback_data": f"chat_regen:{conv_id}"},
+                    ],
+                    [
+                        {"text": "🔗 Abrir Chat 99F", "url": chat_url},
+                        {"text": "💬 Conversas", "callback_data": "cmd:chat"},
+                    ],
+                ]
+            }
+            self.send_message_sync(msg, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "action": "chat_regen", "used_gemini": used_gemini}
 
         if cq_id:
             self.answer_callback_query(cq_id, "Ação concluída.")
