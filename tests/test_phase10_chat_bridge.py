@@ -265,5 +265,75 @@ class TestChatHttpEndpoints(unittest.TestCase):
         self.assertIn("chat-playground-panel", html_body)
 
 
+class TestChatMultiFollowUpChronologicalOrder(unittest.TestCase):
+    def setUp(self):
+        self._orig_data = json.loads(json.dumps(db._data))
+        db._data["seen_chat_message_ids"] = ["40068259", "40068263"]
+        db._data["chat_conversations"] = {}
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tg = TelegramNotifier(config_path=Path(self._tmpdir.name) / "tg.json")
+        self.tg.save_config({"enabled": True, "bot_token": "123:ABC", "chat_id": "555111"})
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+        db._data = self._orig_data
+        db._save()
+
+    def test_dhCriacaoInMillis_chronological_order_and_grouped_followup_messages(self):
+        client = FreelasChatClient()
+        # API do 99Freelas retorna newest-first com dhCriacaoInMillis
+        fake_conv_resp = {
+            "status": {"id": 1},
+            "result": {
+                "conversaPessoa": {"pessoa": {"id": 2466657}},
+                "mensagensDaConversa": [
+                    {"id": 40068383, "pessoa": {"id": 2658282, "nomeDecoded": "Rodrigo S."}, "texto": "51 991 0202 25", "dhCriacaoInMillis": 1796320738000},
+                    {"id": 40068376, "pessoa": {"id": 2658282, "nomeDecoded": "Rodrigo S."}, "texto": "Me chama no wp", "dhCriacaoInMillis": 1796320700000},
+                    {"id": 40068363, "pessoa": {"id": 2658282, "nomeDecoded": "Rodrigo S."}, "texto": "Preciso de um ajuste específico", "dhCriacaoInMillis": 1796320640000},
+                    {"id": 40068337, "pessoa": {"id": 2466657, "nomeDecoded": "Gabriel"}, "texto": "Boa tarde! Vamos alinhar.", "dhCriacaoInMillis": 1796320500000},
+                    {"id": 40068263, "pessoa": {"id": 2658282, "nomeDecoded": "Rodrigo S."}, "texto": "Tudo bem Gabriel", "dhCriacaoInMillis": 1796320400000},
+                    {"id": 40068259, "pessoa": {"id": 2658282, "nomeDecoded": "Rodrigo S."}, "texto": "Boa tarde", "dhCriacaoInMillis": 1796320390000},
+                ],
+            },
+        }
+        with patch.object(client.session, "get_cookie_header", return_value="JSESSIONID=ok"), \
+             patch.object(client, "_get_json", return_value=fake_conv_resp):
+            msgs = client.get_conversation_messages("17782132", limit=15)
+
+        # 1. Ordem cronológica estrita (mais antiga -> mais recente) e timestamps preenchidos
+        self.assertEqual([m["id"] for m in msgs], ["40068259", "40068263", "40068337", "40068363", "40068376", "40068383"])
+        self.assertEqual(msgs[-1]["timestamp_ms"], 1796320738000)
+
+        # 2. Monitor agrupa as 3 mensagens seguidas mais recentes do cliente (em vez de pegar "Boa tarde")
+        mon = ChatMonitor()
+        fake_recent = [{
+            "message_id": "40068383",
+            "conversation_id": "17782132",
+            "sender_name": "Rodrigo S.",
+            "project_title": "Projeto Teste",
+            "snippet": "51 991 0202 25",
+            "sent_by_me": False,
+            "read": False,
+            "timestamp_ms": 1796320738000,
+            "chat_url": "https://www.99freelas.com.br/talk/17782132",
+        }]
+        with patch.object(mon.client, "list_recent_conversations", return_value=fake_recent), \
+             patch.object(mon.client, "get_conversation_messages", return_value=msgs):
+            incoming = asyncio.run(mon.fetch_incoming_messages())
+
+        self.assertEqual(len(incoming), 1)
+        self.assertIn("Preciso de um ajuste específico", incoming[0].text)
+        self.assertIn("Me chama no wp", incoming[0].text)
+        self.assertIn("51 991 0202 25", incoming[0].text)
+        self.assertNotIn("Boa tarde", incoming[0].text)
+
+        # 3. Telegram chatview exibe as 3 mensagens mais recentes (não ficam escondidas!)
+        with patch.object(chat_monitor.client, "get_conversation_messages", return_value=msgs):
+            card_text, _ = self.tg._build_chat_detail_response("17782132", back_page=0)
+        self.assertIn("Preciso de um ajuste específico", card_text)
+        self.assertIn("Me chama no wp", card_text)
+        self.assertIn("51 991 0202 25", card_text)
+
+
 if __name__ == "__main__":
     unittest.main()

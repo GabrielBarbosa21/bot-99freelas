@@ -56,14 +56,68 @@ class ChatMonitor:
         convs.sort(key=lambda c: int(c.get("timestamp_ms") or 0), reverse=True)
         return convs
 
+    def refresh_conversations_cache(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Sincroniza rapidamente a lista de conversas do 99Freelas sem disparar alertas duplicados."""
+        try:
+            recent = self.client.list_recent_conversations(limit=limit)
+            for item in recent:
+                conv_id = item["conversation_id"]
+                self._save_conversation_state(conv_id, {
+                    "last_message_id": item["message_id"],
+                    "sender_name": item["sender_name"],
+                    "project_title": item["project_title"],
+                    "last_text": item["snippet"],
+                    "sent_by_me": item["sent_by_me"],
+                    "read": item["read"],
+                    "timestamp_ms": item["timestamp_ms"],
+                    "chat_url": item["chat_url"],
+                })
+        except Exception as e:
+            logger.debug(f"Falha ao atualizar cache de conversas: {e}")
+        return self.get_conversations()
+
+    @staticmethod
+    def _sort_messages_chronologically(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Ordena mensagens em ordem cronológica real (mais antiga -> mais recente)."""
+        return sorted(
+            messages,
+            key=lambda m: (
+                int(m.get("timestamp_ms") or 0),
+                int(m["id"]) if str(m.get("id") or "").isdigit() else 0,
+            ),
+        )
+
+    @staticmethod
+    def _extract_latest_client_turn(hist_msgs: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+        """Extrai o bloco mais recente de mensagens seguidas do cliente (em ordem cronológica)."""
+        if not hist_msgs:
+            return "", []
+        ordered = ChatMonitor._sort_messages_chronologically(hist_msgs)
+        last_client_idx = -1
+        for idx in range(len(ordered) - 1, -1, -1):
+            if not ordered[idx].get("is_from_me") and (ordered[idx].get("text") or "").strip():
+                last_client_idx = idx
+                break
+        if last_client_idx < 0:
+            return "", []
+        block: List[Dict[str, Any]] = []
+        idx = last_client_idx
+        while idx >= 0 and not ordered[idx].get("is_from_me"):
+            if (ordered[idx].get("text") or "").strip():
+                block.append(ordered[idx])
+            idx -= 1
+        block.reverse()
+        combined = "\n".join((m.get("text") or "").strip() for m in block if (m.get("text") or "").strip())
+        ids = [str(m.get("id") or "") for m in block if m.get("id")]
+        return combined, ids
+
     def get_conversation_thread(self, conversation_id: str, limit: int = 25) -> Dict[str, Any]:
-        """Retorna metadados + histórico real de balões da conversa para visualização limpa no Chat."""
+        """Retorna metadados + histórico real de balões em ordem cronológica (mais antiga -> mais recente)."""
         cid = str(conversation_id).strip()
         conv = dict(db._data.get("chat_conversations", {}).get(cid) or {})
         messages = self.client.get_conversation_messages(cid, limit=limit) if cid.isdigit() else []
-        # Ordena cronologicamente (mais antiga -> mais recente) para exibir como chat natural
         if messages:
-            messages.sort(key=lambda m: int(m.get("timestamp_ms") or 0))
+            messages = self._sort_messages_chronologically(messages)
         elif conv.get("last_text"):
             messages = [{
                 "id": str(conv.get("last_message_id") or "last"),
@@ -145,16 +199,20 @@ class ChatMonitor:
                 self._persist_seen_id(msg_id)
                 continue
 
-            # Busca o texto completo da conversa (sem truncamento do snippet)
+            # Busca o histórico completo (em ordem cronológica) e agrupa todas as mensagens seguidas mais recentes do cliente
             full_text = item["snippet"]
+            extra_seen_ids: List[str] = []
             try:
-                hist_raw = self.client.get_conversation_messages(conv_id, limit=8)
-                for h in reversed(hist_raw):
-                    if not h.get("is_from_me") and h.get("text"):
-                        full_text = h["text"]
-                        break
+                hist_raw = self.client.get_conversation_messages(conv_id, limit=15)
+                combined, block_ids = self._extract_latest_client_turn(hist_raw)
+                if combined:
+                    full_text = combined
+                extra_seen_ids = [bid for bid in block_ids if bid and bid != msg_id]
             except Exception:
                 pass
+
+            for old_bid in extra_seen_ids:
+                self._persist_seen_id(old_bid)
 
             self._save_conversation_state(conv_id, {"last_text": full_text})
 
@@ -185,8 +243,28 @@ class ChatMonitor:
             f"'{message.text[:100]}' | Intenção: {analysis.intent.value} ({analysis.confidence:.2f})"
         )
 
-        reply, used_gemini = self._generate_smart_reply(message)
+        hist_for_ai: List[ChatMessage] = []
         conv_id = message.conversation_id or message.project_id
+        if conv_id and str(conv_id).isdigit():
+            try:
+                raw_h = self._sort_messages_chronologically(
+                    self.client.get_conversation_messages(str(conv_id), limit=12)
+                )
+                for h in raw_h:
+                    hist_for_ai.append(ChatMessage(
+                        id=h.get("id") or "h",
+                        project_id=str(conv_id),
+                        conversation_id=str(conv_id),
+                        project_title=message.project_title or "",
+                        sender_name=h.get("sender_name") or "Participante",
+                        text=h.get("text") or "",
+                        is_client=not bool(h.get("is_from_me")),
+                        is_from_me=bool(h.get("is_from_me")),
+                    ))
+            except Exception:
+                pass
+
+        reply, used_gemini = self._generate_smart_reply(message, history=hist_for_ai or None)
         chat_url = message.chat_url or (f"https://www.99freelas.com.br/talk/{conv_id}" if conv_id.isdigit() else "")
 
         self.last_conversation = {
@@ -281,7 +359,9 @@ class ChatMonitor:
         hist_msgs: List[ChatMessage] = []
         raw_text = conv.get("last_text") or ""
         try:
-            raw_hist = self.client.get_conversation_messages(conversation_id, limit=8)
+            raw_hist = self._sort_messages_chronologically(
+                self.client.get_conversation_messages(conversation_id, limit=15)
+            )
             for h in raw_hist:
                 hist_msgs.append(ChatMessage(
                     id=h.get("id") or "h",
@@ -293,10 +373,10 @@ class ChatMonitor:
                     is_client=not bool(h.get("is_from_me")),
                     is_from_me=bool(h.get("is_from_me")),
                 ))
-            for h in reversed(raw_hist):
-                if not h.get("is_from_me") and h.get("text"):
-                    raw_text = h["text"]
-                    break
+            combined_latest, _ = self._extract_latest_client_turn(raw_hist)
+            if combined_latest:
+                raw_text = combined_latest
+                self._save_conversation_state(conversation_id, {"last_text": raw_text})
         except Exception:
             pass
 
@@ -343,6 +423,8 @@ class ChatMonitor:
             if ok:
                 self._save_conversation_state(target_conv, {
                     "last_reply_sent": reply_text.strip(),
+                    "last_text": reply_text.strip(),
+                    "suggested_reply": "",
                     "replied_at": datetime.now().isoformat(),
                     "sent_by_me": True,
                 })

@@ -627,17 +627,12 @@ class TelegramNotifier:
         }
         return text, kb
 
-    def _build_chat_response(self, page: int = 0) -> tuple[str, Dict[str, Any]]:
-        import asyncio
+    def _build_chat_response(self, page: int = 0, refresh: bool = True) -> tuple[str, Dict[str, Any]]:
         from bot_99freelas.chat.monitor import chat_monitor
 
-        convs = chat_monitor.get_conversations()
+        convs = chat_monitor.refresh_conversations_cache() if refresh else chat_monitor.get_conversations()
         if not convs:
-            try:
-                asyncio.run(chat_monitor.fetch_incoming_messages())
-                convs = chat_monitor.get_conversations()
-            except Exception:
-                pass
+            convs = chat_monitor.refresh_conversations_cache()
 
         if not convs:
             return (
@@ -686,10 +681,11 @@ class TelegramNotifier:
         return "\n".join(lines), {"inline_keyboard": kb_rows}
 
     def _build_chat_detail_response(self, conv_id: str, back_page: int = 0) -> tuple[str, Dict[str, Any]]:
-        """Mostra o histórico recente de uma única conversa com botões de ação no mesmo card."""
+        """Mostra o histórico recente (ordem cronológica) de uma única conversa com botões de ação no mesmo card."""
+        from datetime import datetime as _dt
         from bot_99freelas.chat.monitor import chat_monitor
 
-        thread = chat_monitor.get_conversation_thread(conv_id, limit=6)
+        thread = chat_monitor.get_conversation_thread(conv_id, limit=12)
         conv = thread.get("conversation") or {}
         msgs = thread.get("messages") or []
         chat_url = conv.get("chat_url") or f"https://www.99freelas.com.br/talk/{conv_id}"
@@ -703,11 +699,18 @@ class TelegramNotifier:
         if not msgs:
             lines.append("<i>Nenhuma mensagem carregada ainda.</i>")
         else:
-            for m in msgs[-5:]:
-                prefix = "🙋 <b>Você:</b>" if m.get("is_from_me") else f"👤 <b>{_esc(m.get('sender_name') or sender_name)}:</b>"
+            for m in msgs[-6:]:
+                ts_label = ""
+                ts_ms = int(m.get("timestamp_ms") or 0)
+                if ts_ms > 0:
+                    try:
+                        ts_label = f" <i>[{_dt.fromtimestamp(ts_ms / 1000.0).strftime('%H:%M')}]</i>"
+                    except Exception:
+                        ts_label = ""
+                prefix = f"🙋 <b>Você{ts_label}:</b>" if m.get("is_from_me") else f"👤 <b>{_esc(m.get('sender_name') or sender_name)}{ts_label}:</b>"
                 body = (m.get("text") or "").strip()
-                if len(body) > 300:
-                    body = body[:300].rstrip() + "…"
+                if len(body) > 320:
+                    body = body[:320].rstrip() + "…"
                 lines.append(f"{prefix} {_esc(body)}")
 
         suggested = (conv.get("suggested_reply") or "").strip()
@@ -725,12 +728,16 @@ class TelegramNotifier:
         else:
             kb_rows.append([
                 {"text": "✨ Sugerir Resposta IA", "callback_data": f"chat_regen:{conv_id}:{back_page}"},
+                {"text": "🔄 Atualizar", "callback_data": f"chatview:{conv_id}:{back_page}"},
             ])
-        kb_rows.append([
-            {"text": "🔗 Abrir 99F", "url": chat_url},
+        nav_row = [
+            {"text": "🔄 Atualizar", "callback_data": f"chatview:{conv_id}:{back_page}"} if suggested else {"text": "🔗 Abrir 99F", "url": chat_url},
             {"text": "◀ Conversas", "callback_data": f"chatpage:{back_page}"},
             {"text": "🏠 Menu", "callback_data": "cmd:menu"},
-        ])
+        ]
+        if suggested:
+            kb_rows.append([{"text": "🔗 Abrir no 99Freelas", "url": chat_url}])
+        kb_rows.append(nav_row)
         return "\n".join(lines), {"inline_keyboard": kb_rows}
 
     def _build_propostas_response(self) -> tuple[str, Dict[str, Any]]:

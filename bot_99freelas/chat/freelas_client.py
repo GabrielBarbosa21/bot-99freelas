@@ -154,14 +154,31 @@ class FreelasChatClient:
                 sender_id = pessoa.get("id")
                 sender_name = _clean_html_text(pessoa.get("nomeDecoded") or pessoa.get("nome") or "Participante")
                 text = _clean_html_text(m.get("texto") or m.get("descricao") or m.get("mensagem") or "")
+                ts_raw = (
+                    m.get("dhCriacaoInMillis")
+                    or m.get("dhEnvioLong")
+                    or m.get("dhEnvio")
+                    or 0
+                )
+                try:
+                    ts_ms = int(ts_raw)
+                except (TypeError, ValueError):
+                    ts_ms = 0
                 messages.append({
                     "id": str(m.get("id") or ""),
                     "sender_id": sender_id,
                     "sender_name": sender_name,
                     "text": text,
                     "is_from_me": (my_user_id is not None and sender_id == my_user_id),
-                    "timestamp_ms": int(m.get("dhEnvioLong") or m.get("dhEnvio") or 0),
+                    "timestamp_ms": ts_ms,
                 })
+            # Garante ordem estritamente cronológica (mais antiga -> mais recente)
+            messages.sort(
+                key=lambda item: (
+                    int(item.get("timestamp_ms") or 0),
+                    int(item["id"]) if str(item.get("id") or "").isdigit() else 0,
+                )
+            )
             return messages
         except Exception as e:
             logger.warning(f"Falha ao ler mensagens da conversa #{conversation_id}: {e}")
