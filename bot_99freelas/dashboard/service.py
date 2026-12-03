@@ -28,7 +28,8 @@ class DashboardService:
         conversion_rate = round((accepted_count / total_proposals * 100), 1) if total_proposals > 0 else 0.0
 
         used_today = db.get_today_connections_used()
-        remaining_today = max(0, settings.MAX_CONNECTIONS_PER_DAY - used_today)
+        max_today = db.get_max_connections_per_day()
+        remaining_today = max(0, max_today - used_today)
 
         projects = list(db._data.get("projects", {}).values())
         projects_seen = len(projects)

@@ -43,6 +43,7 @@ class Project(BaseModel):
     budget_max: Optional[float] = None
     proposals_count: int = Field(default=0, ge=0)
     published_at: Optional[datetime] = None
+    is_exclusive: bool = False
     skills_required: List[str] = Field(default_factory=list)
     client: ClientProfile = Field(default_factory=ClientProfile)
 

@@ -142,11 +142,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="bg-slate-900/80 border border-slate-800 p-4 rounded-xl">
                 <div class="flex items-center justify-between text-xs text-slate-400">
                     <span>Conexões Diárias</span>
-                    <span>⚡ Limite: 3</span>
+                    <span id="kpi-connections-limit-top">⚡ Limite: 3</span>
                 </div>
                 <div class="mt-2 flex items-baseline space-x-2">
                     <span id="kpi-connections-used" class="text-2xl font-bold text-white">0</span>
-                    <span class="text-xs text-slate-400">/ 3 usadas hoje</span>
+                    <span id="kpi-connections-limit-sub" class="text-xs text-slate-400">/ 3 usadas hoje</span>
                 </div>
                 <div class="mt-2 w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
                     <div id="kpi-connections-bar" class="bg-indigo-500 h-1.5 rounded-full transition-all duration-500" style="width: 0%"></div>
@@ -474,16 +474,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-2 gap-3">
+                    <div class="grid grid-cols-3 gap-3">
                         <div>
-                            <label class="block text-xs font-semibold text-slate-300 mb-1">Concorrência Máxima</label>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Concorrência Máx.</label>
                             <input type="number" id="filter-max-proposals" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
-                            <span class="text-[10px] text-slate-500">Descarte se > X propostas</span>
+                            <span class="text-[10px] text-slate-500">Descarte se > X prop.</span>
                         </div>
                         <div>
-                            <label class="block text-xs font-semibold text-slate-300 mb-1">Orçamento Mínimo (R$)</label>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Orçamento Mín. (R$)</label>
                             <input type="number" id="filter-min-budget" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
                             <span class="text-[10px] text-slate-500">Piso mínimo viável</span>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-amber-300 mb-1">Propostas/Dia</label>
+                            <input type="number" min="1" max="100" id="filter-max-connections" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500">
+                            <span class="text-[10px] text-slate-500">Suba no Plano Pro!</span>
                         </div>
                     </div>
                 </div>
@@ -924,8 +929,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             try {
                 // KPIs
                 const metrics = await fetch('/api/metrics').then(r => r.json());
-                document.getElementById('kpi-connections-used').textContent = metrics.connections_used_today || 0;
-                const pct = Math.min(100, ((metrics.connections_used_today || 0) / 3) * 100);
+                const usedConn = metrics.connections_used_today || 0;
+                const maxConn = Math.max(1, usedConn + (metrics.connections_remaining_today ?? 3));
+                document.getElementById('kpi-connections-used').textContent = usedConn;
+                const limTop = document.getElementById('kpi-connections-limit-top');
+                const limSub = document.getElementById('kpi-connections-limit-sub');
+                if (limTop) limTop.textContent = `⚡ Limite: ${maxConn}`;
+                if (limSub) limSub.textContent = `/ ${maxConn} usadas hoje`;
+                const pct = Math.min(100, (usedConn / maxConn) * 100);
                 document.getElementById('kpi-connections-bar').style.width = pct + '%';
 
                 const seenCount = metrics.projects_seen_count ?? 0;
@@ -1321,6 +1332,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                                 <div class="font-medium text-slate-100 group-hover:text-indigo-300 transition line-clamp-1">${escapeHtml(p.title)}</div>
                                 <div class="text-[11px] text-slate-500 flex items-center flex-wrap gap-1.5 mt-0.5">
                                     <span>👤 ${escapeHtml(p.client_name || 'Cliente')}</span>
+                                    ${p.is_exclusive ? '<span class="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] px-1.5 py-0.2 rounded font-semibold">⭐ Exclusivo Pro</span>' : ''}
                                     ${formatFreshness(p.published_at)}
                                     ${tagsHtml}
                                 </div>
@@ -2009,6 +2021,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 const pagesEl = document.getElementById('filter-pages-to-scan');
                 const maxEl = document.getElementById('filter-max-proposals');
                 const minEl = document.getElementById('filter-min-budget');
+                const connEl = document.getElementById('filter-max-connections');
 
                 if (targetEl) targetEl.value = (cfg.target_keywords || []).join(', ');
                 if (blackEl) blackEl.value = (cfg.blacklist_keywords || []).join(', ');
@@ -2018,6 +2031,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 if (pagesEl) pagesEl.value = cfg.pages_to_scan || 2;
                 if (maxEl) maxEl.value = cfg.max_proposals || 15;
                 if (minEl) minEl.value = cfg.min_budget || 100;
+                if (connEl) connEl.value = cfg.max_connections_per_day || 3;
             } catch (e) {
                 console.error("Erro ao carregar filtros:", e);
             }
@@ -2032,6 +2046,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             const pagesToScan = document.getElementById('filter-pages-to-scan')?.value || 2;
             const maxProps = document.getElementById('filter-max-proposals').value;
             const minBudget = document.getElementById('filter-min-budget').value;
+            const maxConn = document.getElementById('filter-max-connections')?.value || 3;
 
             try {
                 const res = await fetch('/api/search/config', {
@@ -2045,7 +2060,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         sort_order: sortOrder,
                         pages_to_scan: pagesToScan,
                         max_proposals: maxProps,
-                        min_budget: minBudget
+                        min_budget: minBudget,
+                        max_connections_per_day: maxConn
                     })
                 }).then(r => r.json());
 

@@ -229,7 +229,7 @@ class MonitorController:
             "last_scan_summary": self._last_scan_summary,
             "search_config": db.get_search_config(),
             "connections_used": connections_today,
-            "max_connections": settings.MAX_CONNECTIONS_PER_DAY,
+            "max_connections": db.get_max_connections_per_day(),
             "auto_submit_enabled": settings.AUTO_SUBMIT_ENABLED,
             "auto_submit_min_score": settings.AUTO_SUBMIT_MIN_SCORE,
             "proposal_dry_run": settings.PROPOSAL_DRY_RUN,

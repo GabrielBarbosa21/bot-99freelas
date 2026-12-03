@@ -189,6 +189,27 @@ class TestCard105FreshnessSniperAndTelegramFilters(unittest.TestCase):
             self.tg.handle_webhook_update({"message": {"chat": {"id": 901857}, "text": "/busca add n8n"}})
             self.assertIn("n8n", db.get_search_config()["search_queries"])
 
+    def test_strip_markdown_exclusive_flag_and_dynamic_daily_limit(self):
+        from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+
+        raw = "### Como farei\n* **Stack:** `Python` e **FastAPI**\n\n```python\nprint(1)\n```"
+        cleaned = strip_markdown_for_99freelas(raw)
+        self.assertNotIn("**", cleaned)
+        self.assertNotIn("###", cleaned)
+        self.assertNotIn("```", cleaned)
+        self.assertIn("- Stack: Python e FastAPI", cleaned)
+
+        excl_html = (
+            'data-id="808888"><img src="flat_project_exclusive.png" alt="Projeto exclusivo">'
+            '<h1 class="title"><a href="/project/teste-808888">Bot Exclusivo</a></h1>'
+            '<div class="description">Projeto exclusivo para plano Pro.</div>'
+        )
+        proj = FreelasParser.parse_project_block(excl_html)
+        self.assertTrue(proj.is_exclusive)
+
+        db.save_search_config({"max_connections_per_day": 15})
+        self.assertEqual(db.get_max_connections_per_day(), 15)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,10 @@ class FreelasParser:
             except Exception:
                 published_at = None
 
+        is_exclusive = bool(
+            re.search(r"flat_project_exclusive|projeto\s+exclusivo", b, re.I)
+        )
+
         return Project(
             id=proj_id,
             url=url,
@@ -102,6 +106,7 @@ class FreelasParser:
             budget_max=b_max,
             proposals_count=proposals_count,
             published_at=published_at,
+            is_exclusive=is_exclusive,
             client=ClientProfile(
                 name=client_name,
                 rating=rating,

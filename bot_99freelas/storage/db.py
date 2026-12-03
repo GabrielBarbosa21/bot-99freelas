@@ -124,6 +124,7 @@ class Database:
         client_last_seen: str = "",
         enriched: bool = False,
         published_at: Optional[str] = None,
+        is_exclusive: bool = False,
     ) -> None:
         """Salva ou atualiza informações detalhadas do projeto no histórico."""
         projects = self._data.setdefault("projects", {})
@@ -141,6 +142,7 @@ class Database:
             "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
             "enriched": bool(enriched or existing.get("enriched", False)),
             "published_at": published_at or existing.get("published_at"),
+            "is_exclusive": bool(is_exclusive or existing.get("is_exclusive", False)),
             "budget_min": budget_min,
             "budget_max": budget_max,
             "proposals_count": proposals_count,
@@ -209,9 +211,20 @@ class Database:
         self._save()
         return current + 1
 
+    def get_max_connections_per_day(self) -> int:
+        """Retorna o limite diário configurável de propostas (prioriza painel, fallback .env)."""
+        saved = self._data.get("search_config", {})
+        val = saved.get("max_connections_per_day")
+        if val is not None:
+            try:
+                return max(1, min(100, int(val)))
+            except (TypeError, ValueError):
+                pass
+        return max(1, int(settings.MAX_CONNECTIONS_PER_DAY))
+
     def can_send_proposal_today(self) -> bool:
         """Verifica se ainda é permitido enviar proposta hoje conforme limite."""
-        return self.get_today_connections_used() < settings.MAX_CONNECTIONS_PER_DAY
+        return self.get_today_connections_used() < self.get_max_connections_per_day()
 
     def get_pending_proposals(self) -> List[Dict[str, Any]]:
         """Retorna todas as propostas que aguardam aprovação humana com dados do projeto."""
@@ -385,6 +398,7 @@ class Database:
             "pages_to_scan": pages_to_scan,
             "max_proposals": int(saved.get("max_proposals", settings.MAX_PROPOSALS)),
             "min_budget": float(saved.get("min_budget", settings.MIN_BUDGET)),
+            "max_connections_per_day": self.get_max_connections_per_day(),
         }
 
     def save_search_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -426,6 +440,12 @@ class Database:
         if "min_budget" in new_config:
             try:
                 current["min_budget"] = float(new_config["min_budget"])
+            except (ValueError, TypeError):
+                pass
+
+        if "max_connections_per_day" in new_config:
+            try:
+                current["max_connections_per_day"] = max(1, min(100, int(new_config["max_connections_per_day"])))
             except (ValueError, TypeError):
                 pass
 

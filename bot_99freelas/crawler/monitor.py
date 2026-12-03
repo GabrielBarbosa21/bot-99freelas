@@ -242,6 +242,7 @@ class FreelasMonitor:
             warnings=eval_result.warnings,
             ai_analysis=eval_result.ai_analysis,
             published_at=project.published_at.isoformat() if project.published_at else None,
+            is_exclusive=project.is_exclusive,
         )
 
         if not eval_result.accepted:

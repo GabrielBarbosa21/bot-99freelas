@@ -418,7 +418,7 @@ class TelegramNotifier:
         used = db.get_today_connections_used()
         text = (
             "🤖 <b>Bot 99Freelas — Central Telegram</b>\n"
-            f"Modo: <b>{mode}</b> | Conexões hoje: <b>{used}/{settings.MAX_CONNECTIONS_PER_DAY}</b> | Fila: <b>{pending}</b>\n\n"
+            f"Modo: <b>{mode}</b> | Conexões hoje: <b>{used}/{db.get_max_connections_per_day()}</b> | Fila: <b>{pending}</b>\n\n"
             "Escolha uma ação abaixo para acompanhar ou controlar o bot em tempo real:"
         )
         return text, self.main_menu_keyboard()
@@ -511,9 +511,10 @@ class TelegramNotifier:
         for idx, p in enumerate(recent, 1):
             pid = str(p.get("id", ""))
             st_icon = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
+            excl_tag = " ⭐Pro" if p.get("is_exclusive") else ""
             reason = (p.get("reasons") or "").split(";")[0][:85]
             lines.append(
-                f"{idx}. {st_icon} <b>{_esc((p.get('title') or '')[:55])}</b>\n"
+                f"{idx}. {st_icon}{excl_tag} <b>{_esc((p.get('title') or '')[:52])}</b>\n"
                 f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100 | <i>{_esc(reason)}</i>"
             )
             kb_rows.append([

@@ -1,11 +1,34 @@
 """Gerador de propostas persuasivas, contextualizadas e humanizadas (sales-automator)."""
 
+import re
 from typing import Optional
 from pydantic import BaseModel, Field
 
 from bot_99freelas.models.project import Project
 from bot_99freelas.pricing.calculator import PricingEstimate, PricingCalculator
 from bot_99freelas.intelligence.context import ContextAnalyzer, ProjectContext
+
+
+def strip_markdown_for_99freelas(text: str) -> str:
+    """Remove marcações Markdown (**, ###, __, ```) pois o 99Freelas exibe texto puro."""
+    if not text:
+        return ""
+    clean = text.replace("\r\n", "\n")
+    # Remove cercas de código ```
+    clean = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", clean)
+    clean = clean.replace("```", "")
+    # Remove cabeçalhos ### Título -> Título
+    clean = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", clean)
+    # Remove **negrito** e __negrito__
+    clean = re.sub(r"\*\*(.+?)\*\*", r"\1", clean)
+    clean = re.sub(r"__(.+?)__", r"\1", clean)
+    # Converte bullets '* item' no início da linha para '- item'
+    clean = re.sub(r"(?m)^\s*\*\s+", "- ", clean)
+    # Remove crases simples `codigo`
+    clean = re.sub(r"`([^`]+)`", r"\1", clean)
+    # Normaliza excesso de linhas em branco
+    clean = re.sub(r"\n{3,}", "\n\n", clean)
+    return clean.strip()
 
 
 class GeneratedProposal(BaseModel):
@@ -70,7 +93,7 @@ class ProposalGenerator:
                     )
                     if ai_text and len(ai_text.strip()) >= 60:
                         return GeneratedProposal(
-                            text=ai_text.strip(),
+                            text=strip_markdown_for_99freelas(ai_text),
                             price=estimate.suggested_price,
                             delivery_days=estimate.delivery_days,
                             summary_hook=hook,
@@ -81,16 +104,16 @@ class ProposalGenerator:
             except Exception:
                 pass
 
-        # Fallback seguro: template consultivo estruturado
+        # Fallback seguro: template consultivo estruturado em texto limpo (sem Markdown bruto)
         tech_str = f" utilizando as melhores práticas em {', '.join(ctx.detected_technologies)}" if ctx.detected_technologies else ""
 
         methodology = (
-            f"🎯 **Abordagem Proposta**:\n"
+            f"Abordagem Proposta:\n"
             f"{ctx.suggested_approach}{tech_str}.\n\n"
             "Para garantir agilidade e excelência na entrega, divido o fluxo em 3 etapas:\n"
-            f"1. **Alinhamento Inicial**: Validação rápida dos acessos e requisitos específicos.\n"
-            f"2. **Implementação Focada**: Desenvolvimento com testes constantes para validar cada detalhe.\n"
-            f"3. **Entrega e Garantia**: Homologação com suporte gratuito de 7 dias pós-entrega."
+            f"1. Alinhamento Inicial: Validação rápida dos acessos e requisitos específicos.\n"
+            f"2. Implementação Focada: Desenvolvimento com testes constantes para validar cada detalhe.\n"
+            f"3. Entrega e Garantia: Homologação com suporte gratuito de 7 dias pós-entrega."
         )
 
         # 4. Chamada para Ação de Baixo Risco (Low-friction CTA)
@@ -99,20 +122,20 @@ class ProposalGenerator:
             "Assim tiro uma dúvida breve sobre seu ambiente e já iniciamos de imediato."
         )
 
-        # Montagem do texto final
+        # Montagem do texto final (texto limpo sem ** ou ###)
         body = (
             f"{greeting}\n\n"
             f"{hook}\n\n"
             f"{methodology}\n\n"
-            f"💰 **Investimento**: R$ {estimate.suggested_price:.2f} (prazo de {estimate.delivery_days} dia(s))\n"
-            f"🛡️ **Garantia**: Suporte e ajustes incluídos para sua total tranquilidade.\n\n"
+            f"Investimento: R$ {estimate.suggested_price:.2f} (prazo de {estimate.delivery_days} dia(s))\n"
+            f"Garantia: Suporte e ajustes incluídos para sua total tranquilidade.\n\n"
             f"{scope_clause}\n\n"
             f"{cta}\n\n"
             f"Um abraço e fico à disposição no chat!"
         )
 
         return GeneratedProposal(
-            text=body,
+            text=strip_markdown_for_99freelas(body),
             price=estimate.suggested_price,
             delivery_days=estimate.delivery_days,
             summary_hook=hook,

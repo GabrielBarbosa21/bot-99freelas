@@ -412,7 +412,8 @@ class GeminiService:
             "3. NÃO use placeholders como [Seu Nome], [Empresa] ou [Link]. Assine naturalmente se desejar.\n"
             "4. Inclua claramente o valor de investimento e o prazo informados, além de suporte/garantia pós-entrega.\n"
             "5. Proteja o escopo de forma elegante (extras futuros podem ser combinados à parte).\n"
-            "6. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas."
+            "6. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas.\n"
+            "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou blocos ```. Escreva em português natural com parágrafos curtos e traços simples (- item)."
         )
 
         skills_str = ", ".join(project.skills_required) if project.skills_required else "Não especificadas"

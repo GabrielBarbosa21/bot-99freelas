@@ -144,8 +144,9 @@ class ProposalSubmitter:
         proposal: GeneratedProposal,
         confirm_pattern: bool = False,
     ) -> Dict[str, Any]:
-        """Monta o objeto JSON compatível com NineNineFreelas.vos.EnviarPropostaVO."""
-        clean_text = (proposal.text or "").strip()[: self.MAX_PROPOSAL_CHARS]
+        """Monta o objeto JSON compatível com NineNineFreelas.vos.EnviarPropostaVO (texto limpo sem Markdown)."""
+        from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+        clean_text = strip_markdown_for_99freelas(proposal.text or "")[: self.MAX_PROPOSAL_CHARS]
         payload: Dict[str, Any] = {
             "idProjeto": numeric_id,
             "isAdmin": False,
