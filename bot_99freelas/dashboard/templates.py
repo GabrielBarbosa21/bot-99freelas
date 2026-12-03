@@ -32,9 +32,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     <span id="badge-monitor" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
                         Carregando...
                     </span>
-                    <span id="badge-mode" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20" title="Modo de submissão de propostas">
+                    <button onclick="toggleSubmissionMode()" id="badge-mode" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/20 transition cursor-pointer" title="Clique para alternar entre DRY-RUN (simulação) e LIVE (envio real no 99Freelas)">
                         🧪 DRY-RUN
-                    </span>
+                    </button>
                     <button onclick="openLoginModal()" id="badge-session" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 transition cursor-pointer">
                         🔑 Sessão
                     </button>
@@ -890,10 +890,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 }).then(r => r.json());
 
                 if (res.success) {
-                    alert("🚀 " + res.message);
+                    showToast("🚀 " + res.message, 'success');
                     fetchData();
                 } else {
-                    alert("Erro: " + res.error);
+                    showToast("Erro: " + (res.message || res.error || "Falha ao enviar proposta."), 'error');
                 }
             } catch (e) {
                 alert("Erro ao aprovar proposta: " + e.message);
@@ -963,10 +963,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
                 if (res.success) {
                     closeProposalModal();
-                    alert("🎉 " + res.message);
+                    showToast("🎉 " + res.message, 'success');
                     fetchData();
                 } else {
-                    alert("Erro: " + res.error);
+                    showToast("Erro: " + (res.message || res.error || "Falha ao enviar proposta."), 'error');
                 }
             } catch (e) {
                 alert("Erro ao aprovar proposta: " + e.message);
@@ -1295,11 +1295,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 }
 
                 if (modeBadge) {
+                    window._currentDryRun = !!st.proposal_dry_run;
                     if (st.proposal_dry_run) {
-                        modeBadge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20";
+                        modeBadge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/20 transition cursor-pointer";
                         modeBadge.textContent = "🧪 DRY-RUN";
                     } else {
-                        modeBadge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold";
+                        modeBadge.className = "px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold transition cursor-pointer";
                         modeBadge.textContent = "🚀 LIVE";
                     }
                 }
@@ -1421,6 +1422,26 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             const endpoint = st.running ? '/api/monitor/stop' : '/api/monitor/start';
             await fetch(endpoint, { method: 'POST' });
             fetchMonitorState();
+        }
+
+        async function toggleSubmissionMode() {
+            const currentlyDry = !!window._currentDryRun;
+            const nextDry = !currentlyDry;
+            const msg = nextDry
+                ? "Mudar para modo DRY-RUN (apenas simulação, sem enviar propostas reais)?"
+                : "Ativar modo LIVE (ENVIO REAL)? Quando você clicar em 'Aprovar & Enviar', a proposta será enviada DE VERDADE no 99Freelas!";
+            if (!confirm(msg)) return;
+            try {
+                const res = await fetch('/api/monitor/mode', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({dry_run: nextDry})
+                }).then(r => r.json());
+                await fetchMonitorState();
+                showToast(res.message || 'Modo atualizado!', nextDry ? 'warning' : 'success');
+            } catch (e) {
+                showToast('Erro ao alterar modo: ' + e.message, 'error');
+            }
         }
 
         async function clearTerminalLogs() {

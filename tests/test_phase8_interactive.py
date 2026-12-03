@@ -284,6 +284,100 @@ class TestPhase8InteractiveEndpoints(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["model"], "gemini-3.5-flash-lite")
 
+    def test_monitor_mode_toggle_endpoint(self):
+        orig = settings.PROPOSAL_DRY_RUN
+        try:
+            st1, r1 = self._post("/api/monitor/mode", {"dry_run": False})
+            self.assertEqual(st1, 200)
+            self.assertFalse(r1["proposal_dry_run"])
+            self.assertEqual(r1["mode"], "LIVE")
+
+            st2, r2 = self._post("/api/monitor/mode", {"dry_run": True})
+            self.assertEqual(st2, 200)
+            self.assertTrue(r2["proposal_dry_run"])
+            self.assertEqual(r2["mode"], "DRY-RUN")
+        finally:
+            settings.PROPOSAL_DRY_RUN = orig
+
+
+class TestReal99FreelasSubmitterProtocol(unittest.TestCase):
+    def setUp(self):
+        self._orig_data = json.loads(json.dumps(db._data))
+        db._data["daily_connections"] = {}
+        self.project = Project(
+            id="801824",
+            url="https://www.99freelas.com.br/project/extensao-para-google-chrome-manifest-v3-801824",
+            title="Extensão para Google Chrome (Manifest V3)",
+            description="Desenvolver extensão Chrome Manifest V3.",
+            category="Web, Mobile e Software",
+            budget_min=200.0,
+            budget_max=500.0,
+            proposals_count=5,
+            client=ClientProfile(name="Cliente"),
+        )
+        from bot_99freelas.proposals.generator import GeneratedProposal
+        self.proposal = GeneratedProposal(
+            text="Olá! Tenho experiência com extensões Chrome Manifest V3 e posso entregar em 3 dias.",
+            price=250.0,
+            delivery_days=3,
+            summary_hook="Gancho",
+            scope_protection_clause="Escopo",
+        )
+
+    def tearDown(self):
+        db._data = self._orig_data
+        db._save()
+
+    def test_live_submit_sends_real_enviar_proposta_json_and_decodes_urlencoded_success(self):
+        import urllib.parse
+        from bot_99freelas.crawler.submitter import ProposalSubmitter
+
+        sub = ProposalSubmitter(dry_run=False)
+        captured = {}
+
+        def fake_post(payload, cookie_header, referer_url):
+            captured["payload"] = payload
+            captured["cookie"] = cookie_header
+            captured["referer"] = referer_url
+            raw_json = json.dumps({"status": {"id": 1}, "result": {"id": 999}})
+            return 200, urllib.parse.quote(raw_json)
+
+        with patch.object(sub.session, "get_cookie_header", return_value="kmlicn=abc; JSESSIONID=xyz"), \
+             patch.object(sub, "_post_json", side_effect=fake_post):
+            res = sub.submit(self.project, self.proposal, increment_connection=False)
+
+        self.assertTrue(res.success)
+        self.assertFalse(res.simulated)
+        self.assertEqual(captured["payload"]["idProjeto"], "801824")
+        self.assertEqual(captured["payload"]["oferta"], "250.00")
+        self.assertEqual(captured["payload"]["duracaoEstimada"], 3)
+        self.assertTrue(captured["payload"]["confirmarAcao"])
+        self.assertTrue(captured["payload"]["novaProposta"])
+        self.assertEqual(
+            captured["referer"],
+            "https://www.99freelas.com.br/project/bid/extensao-para-google-chrome-manifest-v3-801824",
+        )
+
+    def test_live_submit_handles_logged_out_and_validation_failure(self):
+        from bot_99freelas.crawler.submitter import ProposalSubmitter
+
+        sub = ProposalSubmitter(dry_run=False)
+        with patch.object(sub.session, "get_cookie_header", return_value="JSESSIONID=expired"), \
+             patch.object(sub, "_post_json", return_value=(200, json.dumps({"status": {"id": 8}}))):
+            res_out = sub.submit(self.project, self.proposal, increment_connection=False)
+            self.assertFalse(res_out.success)
+            self.assertIn("expirada", res_out.message.lower())
+
+        fail_body = json.dumps({
+            "status": {"id": 6},
+            "mensagens": [{"msg": "O valor mínimo para propostas deste projeto é de R$ 50,00."}],
+        })
+        with patch.object(sub.session, "get_cookie_header", return_value="JSESSIONID=ok"), \
+             patch.object(sub, "_post_json", return_value=(200, fail_body)):
+            res_fail = sub.submit(self.project, self.proposal, increment_connection=False)
+            self.assertFalse(res_fail.success)
+            self.assertIn("50,00", res_fail.message)
+
 
 if __name__ == "__main__":
     unittest.main()

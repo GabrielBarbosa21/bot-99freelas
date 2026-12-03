@@ -260,6 +260,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             res = monitor_controller.trigger_scan_now()
             self._send_json(res, 200 if res.get("success") else 409)
 
+        elif parsed.path == "/api/monitor/mode":
+            dry_run = bool(data.get("dry_run", True))
+            settings.PROPOSAL_DRY_RUN = dry_run
+            mode_str = "DRY-RUN (Simulação)" if dry_run else "LIVE (Envio Real no 99Freelas)"
+            monitor_controller.add_log(f"⚙️ Modo de envio alterado pelo painel para: {mode_str}")
+            self._send_json({
+                "success": True,
+                "proposal_dry_run": settings.PROPOSAL_DRY_RUN,
+                "mode": "DRY-RUN" if settings.PROPOSAL_DRY_RUN else "LIVE",
+                "message": f"Modo alterado para {mode_str}.",
+            })
+
         elif parsed.path == "/api/monitor/clear-logs":
             monitor_controller.clear_logs()
             self._send_json({"success": True})
