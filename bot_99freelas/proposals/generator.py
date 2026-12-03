@@ -16,36 +16,74 @@ class GeneratedProposal(BaseModel):
     summary_hook: str = Field(description="Gancho inicial de captura de atenção")
     scope_protection_clause: str = Field(description="Delimitação de escopo inclusa")
     context: Optional[ProjectContext] = Field(default=None, description="Contexto semântico diagnosticado")
+    used_gemini: bool = Field(default=False, description="Indica se o texto foi redigido pelo Google Gemini")
 
 
 class ProposalGenerator:
-    """Gera propostas altamente personalizadas baseadas no diagnóstico de contexto real."""
+    """Gera propostas altamente personalizadas baseadas no diagnóstico de contexto real e IA Gemini."""
 
     def __init__(
         self,
         pricing_calc: Optional[PricingCalculator] = None,
         context_analyzer: Optional[ContextAnalyzer] = None,
+        use_ai: bool = False,
     ):
         self.pricing_calc = pricing_calc or PricingCalculator()
         self.context_analyzer = context_analyzer or ContextAnalyzer()
+        self.use_ai = use_ai
 
     def generate(
         self,
         project: Project,
         pricing: Optional[PricingEstimate] = None,
         context: Optional[ProjectContext] = None,
+        use_ai: Optional[bool] = None,
+        style: str = "equilibrada",
+        technical_angle: str = "",
     ) -> GeneratedProposal:
         estimate = pricing or self.pricing_calc.calculate(project)
         ctx = context or self.context_analyzer.analyze(project)
+        should_use_ai = self.use_ai if use_ai is None else use_ai
 
         # 1. Saudação e Gancho contextualizado na dor do cliente
         client_name = project.client.name if project.client.name and project.client.name != "Cliente" else ""
         greeting = f"Olá, {client_name}!" if client_name else "Olá!"
         hook = ctx.hook_sentence
 
-        # 2. Diagnóstico da dor e abordagem sob medida
+        # 3. Delimitação de Escopo (no-free-work)
+        scope_clause = (
+            "O valor proposto contempla todas as necessidades descritas no anúncio. "
+            "Se você tiver demandas adicionais no futuro, combinamos facilmente à parte."
+        )
+
+        # Tenta geração personalizada via Google Gemini quando habilitado (Card 8.3)
+        if should_use_ai:
+            try:
+                from bot_99freelas.intelligence.gemini import gemini_service
+                if gemini_service.is_configured():
+                    ai_text = gemini_service.generate_proposal(
+                        project=project,
+                        price=estimate.suggested_price,
+                        delivery_days=estimate.delivery_days,
+                        style=style,
+                        technical_angle=technical_angle,
+                    )
+                    if ai_text and len(ai_text.strip()) >= 60:
+                        return GeneratedProposal(
+                            text=ai_text.strip(),
+                            price=estimate.suggested_price,
+                            delivery_days=estimate.delivery_days,
+                            summary_hook=hook,
+                            scope_protection_clause=scope_clause,
+                            context=ctx,
+                            used_gemini=True,
+                        )
+            except Exception:
+                pass
+
+        # Fallback seguro: template consultivo estruturado
         tech_str = f" utilizando as melhores práticas em {', '.join(ctx.detected_technologies)}" if ctx.detected_technologies else ""
-        
+
         methodology = (
             f"🎯 **Abordagem Proposta**:\n"
             f"{ctx.suggested_approach}{tech_str}.\n\n"
@@ -53,12 +91,6 @@ class ProposalGenerator:
             f"1. **Alinhamento Inicial**: Validação rápida dos acessos e requisitos específicos.\n"
             f"2. **Implementação Focada**: Desenvolvimento com testes constantes para validar cada detalhe.\n"
             f"3. **Entrega e Garantia**: Homologação com suporte gratuito de 7 dias pós-entrega."
-        )
-
-        # 3. Delimitação de Escopo (no-free-work)
-        scope_clause = (
-            "O valor proposto contempla todas as necessidades descritas no anúncio. "
-            "Se você tiver demandas adicionais no futuro, combinamos facilmente à parte."
         )
 
         # 4. Chamada para Ação de Baixo Risco (Low-friction CTA)
@@ -86,4 +118,5 @@ class ProposalGenerator:
             summary_hook=hook,
             scope_protection_clause=scope_clause,
             context=ctx,
+            used_gemini=False,
         )

@@ -1,12 +1,15 @@
 """Filtro de relevância semântica e descarte cirúrgico para preservação de conexões (Filtro Sniper)."""
 
 import re
-from typing import List, Optional
+import logging
+from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 from bot_99freelas.models.project import Project
 from bot_99freelas.config import settings
 from bot_99freelas.storage.db import db
+
+logger = logging.getLogger("ProjectFilter")
 
 
 class FilterResult(BaseModel):
@@ -15,6 +18,9 @@ class FilterResult(BaseModel):
     score: float = Field(ge=0.0, le=100.0, description="Pontuação de adequação (0-100)")
     reasons: List[str] = Field(default_factory=list, description="Motivos de aprovação ou descarte")
     warnings: List[str] = Field(default_factory=list, description="Pontos de atenção")
+    matched_tags: List[str] = Field(default_factory=list, description="Stacks/tags positivas detectadas")
+    ai_analysis: Optional[Dict[str, Any]] = Field(default=None, description="Análise estruturada retornada pelo Gemini")
+    ai_error: Optional[str] = Field(default=None, description="Erro da IA Gemini caso tenha falhado")
 
 
 class ProjectFilter:
@@ -76,7 +82,19 @@ class ProjectFilter:
         self.max_proposals = max_proposals
         self.min_client_hiring_rate = min_client_hiring_rate
 
-    def evaluate(self, project: Project) -> FilterResult:
+    def _detect_matched_tags(self, text_to_check: str, active_targets: List[str]) -> List[str]:
+        """Detecta stacks padrão e palavras-chave alvo presentes no projeto."""
+        matched_stacks: List[str] = []
+        for pat, stack_name in self.TARGET_STACK_PATTERNS:
+            if re.search(pat, text_to_check):
+                matched_stacks.append(stack_name)
+
+        for custom_kw in active_targets:
+            if custom_kw and custom_kw.lower() in text_to_check and custom_kw.capitalize() not in matched_stacks:
+                matched_stacks.append(custom_kw.capitalize())
+        return matched_stacks
+
+    def evaluate(self, project: Project, force_ai: bool = False) -> FilterResult:
         reasons: List[str] = []
         warnings: List[str] = []
         text_to_check = f"{project.title} {project.description}".lower()
@@ -87,6 +105,7 @@ class ProjectFilter:
         active_targets = cfg.get("target_keywords", [])
         max_prop_limit = cfg.get("max_proposals", self.max_proposals)
         min_budget_limit = cfg.get("min_budget", self.min_budget)
+        matched_stacks = self._detect_matched_tags(text_to_check, active_targets)
 
         # 0. Blacklist Granular do Usuário (Card 6.3)
         for bad_kw in active_blacklist:
@@ -94,7 +113,8 @@ class ProjectFilter:
                 return FilterResult(
                     accepted=False,
                     score=0.0,
-                    reasons=[f"Descartado por palavra-chave na blacklist: '{bad_kw}'."]
+                    reasons=[f"Descartado por palavra-chave na blacklist: '{bad_kw}'."],
+                    matched_tags=matched_stacks,
                 )
 
         # 1. Checagem de Spam / Golpes
@@ -103,7 +123,8 @@ class ProjectFilter:
                 return FilterResult(
                     accepted=False,
                     score=0.0,
-                    reasons=[f"Descartado por suspeita de spam/golpe: padrão '{pattern}' detectado."]
+                    reasons=[f"Descartado por suspeita de spam/golpe: padrão '{pattern}' detectado."],
+                    matched_tags=matched_stacks,
                 )
 
         # 2. Descarte Automático de Categorias Fora de Escopo (Design puro, tradução, vídeo, redação)
@@ -115,18 +136,23 @@ class ProjectFilter:
                     return FilterResult(
                         accepted=False,
                         score=0.0,
-                        reasons=["Descartado: Demanda fora do escopo de desenvolvimento de software/automação."]
+                        reasons=["Descartado: Demanda fora do escopo de desenvolvimento de software/automação."],
+                        matched_tags=matched_stacks,
                     )
 
         score = 65.0  # Base inicial equilibrada
 
         # 3. Concorrência Excessiva (Preservação de Conexões)
-        if project.proposals_count > max_prop_limit:
+        if project.proposals_count > max_prop_limit and not force_ai:
             return FilterResult(
                 accepted=False,
                 score=10.0,
-                reasons=[f"Muitas propostas ({project.proposals_count} > {max_prop_limit}). Desperdício de conexão para perfil inicial."]
+                reasons=[f"Muitas propostas ({project.proposals_count} > {max_prop_limit}). Desperdício de conexão para perfil inicial."],
+                matched_tags=matched_stacks,
             )
+        elif project.proposals_count > max_prop_limit and force_ai:
+            warnings.append(f"Concorrência alta ({project.proposals_count} > {max_prop_limit}).")
+            score -= 20.0
         elif project.proposals_count <= 5:
             score += 15.0
             reasons.append("Poucas propostas concorrentes (vantagem de primeiro contato).")
@@ -134,11 +160,12 @@ class ProjectFilter:
         # 4. Análise de Orçamento
         budget = project.budget_average
         if budget is not None:
-            if budget < min_budget_limit:
+            if budget < min_budget_limit and not force_ai:
                 return FilterResult(
                     accepted=False,
                     score=20.0,
-                    reasons=[f"Orçamento médio (R$ {budget:.2f}) abaixo do piso mínimo configurado (R$ {min_budget_limit:.2f})."]
+                    reasons=[f"Orçamento médio (R$ {budget:.2f}) abaixo do piso mínimo configurado (R$ {min_budget_limit:.2f})."],
+                    matched_tags=matched_stacks,
                 )
             elif budget >= 500.0:
                 score += 10.0
@@ -146,11 +173,12 @@ class ProjectFilter:
 
             # Checar desproporção de escopo vs orçamento
             for complex_kw in self.EXPENSIVE_SCOPE_KEYWORDS:
-                if complex_kw in text_to_check and budget < 400.0:
+                if complex_kw in text_to_check and budget < 400.0 and not force_ai:
                     return FilterResult(
                         accepted=False,
                         score=15.0,
-                        reasons=[f"Escopo complexo ('{complex_kw}') incompatível com orçamento irrealista de R$ {budget:.2f}."]
+                        reasons=[f"Escopo complexo ('{complex_kw}') incompatível com orçamento irrealista de R$ {budget:.2f}."],
+                        matched_tags=matched_stacks,
                     )
         else:
             warnings.append("Orçamento não especificado ou a combinar.")
@@ -158,13 +186,14 @@ class ProjectFilter:
         # 5. Histórico e Reputação do Cliente
         client = project.client
         if client.projects_published >= 3:
-            if client.hiring_rate < self.min_client_hiring_rate:
+            if client.hiring_rate < self.min_client_hiring_rate and not force_ai:
                 return FilterResult(
                     accepted=False,
                     score=25.0,
-                    reasons=[f"Cliente publica muito mas raramente contrata (taxa: {client.hiring_rate}% < {self.min_client_hiring_rate}%)."]
+                    reasons=[f"Cliente publica muito mas raramente contrata (taxa: {client.hiring_rate}% < {self.min_client_hiring_rate}%)."],
+                    matched_tags=matched_stacks,
                 )
-            else:
+            elif client.hiring_rate >= self.min_client_hiring_rate:
                 score += 10.0
                 reasons.append(f"Cliente confiável com histórico comprovado (taxa contratação: {client.hiring_rate}%).")
         elif client.projects_published == 0 or client.projects_published == 1:
@@ -180,15 +209,6 @@ class ProjectFilter:
             score -= 10.0
 
         # 🎯 7. Bônus Sniper para Stacks-Alvo de Desenvolvimento e Automação
-        matched_stacks = []
-        for pat, stack_name in self.TARGET_STACK_PATTERNS:
-            if re.search(pat, text_to_check):
-                matched_stacks.append(stack_name)
-
-        for custom_kw in active_targets:
-            if custom_kw and custom_kw.lower() in text_to_check and custom_kw.capitalize() not in matched_stacks:
-                matched_stacks.append(custom_kw.capitalize())
-
         if matched_stacks:
             # Bônus calibrado: 1 stack = +15, 2+ stacks = +25 pts
             affinity_bonus = 25.0 if len(matched_stacks) >= 2 else 15.0
@@ -205,17 +225,20 @@ class ProjectFilter:
         # Normalização do Score (0 - 100)
         final_score = max(0.0, min(100.0, score))
         accepted = final_score >= 50.0
+        ai_analysis: Optional[Dict[str, Any]] = None
+        ai_error: Optional[str] = None
 
         # 🤖 9. Refinamento e Validação Crítica com IA Gemini (se configurado)
         try:
             from bot_99freelas.intelligence.gemini import gemini_service
-            if gemini_service.is_configured() and final_score >= 35.0:
+            if gemini_service.is_configured() and (force_ai or final_score >= 35.0):
                 ai_eval = gemini_service.evaluate_project(project)
                 if ai_eval and isinstance(ai_eval, dict):
+                    ai_analysis = ai_eval
                     ai_score = float(ai_eval.get("score", final_score))
                     ai_reason = ai_eval.get("reason", "")
                     ai_accepted = bool(ai_eval.get("accepted", accepted))
-                    
+
                     # Calibra com a IA
                     final_score = round((final_score * 0.4) + (ai_score * 0.6), 1)
                     accepted = ai_accepted and (final_score >= 50.0)
@@ -225,12 +248,17 @@ class ProjectFilter:
                             reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
                         else:
                             warnings.append(f"🤖 IA Gemini rejeitou: {ai_reason}")
-                    
+                            reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
+
                     tech_angle = ai_eval.get("technical_angle")
                     if tech_angle:
                         reasons.append(f"💡 Ângulo IA sugerido: {tech_angle}")
-        except Exception:
-            pass
+                elif gemini_service.last_error:
+                    ai_error = gemini_service.last_error
+                    logger.warning(f"Gemini não retornou avaliação para '{project.title}': {ai_error}")
+        except Exception as e:
+            ai_error = str(e)
+            logger.warning(f"Falha ao avaliar projeto '{project.title}' com Gemini: {e}")
 
         if accepted and final_score >= 90.0:
             reasons.append("🔥 Prioridade Máxima Sniper: Score 90+!")
@@ -241,6 +269,9 @@ class ProjectFilter:
             accepted=accepted,
             score=final_score,
             reasons=reasons,
-            warnings=warnings
+            warnings=warnings,
+            matched_tags=matched_stacks,
+            ai_analysis=ai_analysis,
+            ai_error=ai_error,
         )
 

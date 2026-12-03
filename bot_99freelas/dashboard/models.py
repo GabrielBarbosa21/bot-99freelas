@@ -40,3 +40,7 @@ class DashboardMetrics(BaseModel):
     pipeline_value: float = 0.0
     connections_used_today: int = 0
     connections_remaining_today: int = 3
+    projects_seen_count: int = 0
+    projects_approved_count: int = 0
+    projects_rejected_count: int = 0
+    approval_rate_percent: float = 0.0

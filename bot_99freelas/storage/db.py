@@ -80,12 +80,23 @@ class Database:
         score: float,
         status: str,
         reasons: str,
+        description: str = "",
+        category: str = "",
+        matched_tags: Optional[List[str]] = None,
+        warnings: Optional[List[str]] = None,
+        ai_analysis: Optional[Dict[str, Any]] = None,
+        source_url: str = "",
     ) -> None:
-        """Salva informações do projeto no histórico."""
-        self._data.setdefault("projects", {})[project_id] = {
+        """Salva ou atualiza informações detalhadas do projeto no histórico."""
+        projects = self._data.setdefault("projects", {})
+        existing = projects.get(project_id, {})
+        now_iso = datetime.now().isoformat()
+        projects[project_id] = {
             "id": project_id,
             "url": url,
             "title": title,
+            "description": description or existing.get("description", ""),
+            "category": category or existing.get("category", ""),
             "budget_min": budget_min,
             "budget_max": budget_max,
             "proposals_count": proposals_count,
@@ -93,9 +104,30 @@ class Database:
             "score": score,
             "status": status,
             "reasons": reasons,
-            "first_seen_at": datetime.now().isoformat(),
+            "matched_tags": matched_tags if matched_tags is not None else existing.get("matched_tags", []),
+            "warnings": warnings if warnings is not None else existing.get("warnings", []),
+            "ai_analysis": ai_analysis if ai_analysis is not None else existing.get("ai_analysis"),
+            "source_url": source_url or existing.get("source_url", ""),
+            "first_seen_at": existing.get("first_seen_at", now_iso),
+            "updated_at": now_iso,
         }
         self._save()
+
+    def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        """Retorna um projeto salvo pelo ID."""
+        proj = self._data.get("projects", {}).get(str(project_id))
+        return dict(proj) if proj else None
+
+    def update_project(self, project_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Atualiza campos específicos de um projeto já salvo."""
+        projects = self._data.get("projects", {})
+        proj = projects.get(str(project_id))
+        if not proj:
+            return None
+        proj.update(updates)
+        proj["updated_at"] = datetime.now().isoformat()
+        self._save()
+        return dict(proj)
 
     def record_proposal(
         self,
@@ -148,6 +180,10 @@ class Database:
                 proj = projects.get(prop.get("project_id"), {})
                 item["project_title"] = proj.get("title", "Projeto sem título")
                 item["project_url"] = proj.get("url", "")
+                item["project_description"] = proj.get("description", "")
+                item["project_reasons"] = proj.get("reasons", "")
+                item["ai_analysis"] = proj.get("ai_analysis")
+                item["matched_tags"] = proj.get("matched_tags", [])
                 item["client_name"] = proj.get("client_name", "Cliente")
                 item["score"] = proj.get("score", 0.0)
                 item["budget_min"] = proj.get("budget_min")
@@ -155,6 +191,19 @@ class Database:
                 item["proposals_count"] = proj.get("proposals_count", 0)
                 pending.append(item)
         return pending
+
+    def update_proposal_text(self, prop_id: int, new_text: str, price: Optional[float] = None) -> Tuple[bool, str]:
+        """Atualiza o texto/preço de uma proposta pendente (ex.: após refino com Gemini)."""
+        proposals = self._data.get("proposals", [])
+        for p in proposals:
+            if p.get("id") == prop_id:
+                p["proposal_text"] = new_text.strip()
+                if price is not None and price > 0:
+                    p["price"] = float(price)
+                p["updated_at"] = datetime.now().isoformat()
+                self._save()
+                return True, f"Proposta #{prop_id} atualizada com sucesso."
+        return False, f"Proposta #{prop_id} não encontrada."
 
     def approve_proposal(
         self,
@@ -254,16 +303,29 @@ class Database:
         if categories is None:
             categories = [c.strip() for c in settings.SEARCH_CATEGORIES.split(",") if c.strip()]
 
+        search_queries = saved.get("search_queries")
+        if search_queries is None:
+            search_queries = ["python", "automacao", "api"]
+
+        sort_order = str(saved.get("sort_order", "mais-recentes") or "mais-recentes").strip()
+        try:
+            pages_to_scan = max(1, min(5, int(saved.get("pages_to_scan", 2))))
+        except (ValueError, TypeError):
+            pages_to_scan = 2
+
         return {
             "target_keywords": target_kw,
             "blacklist_keywords": blacklist_kw,
             "categories": categories,
+            "search_queries": search_queries,
+            "sort_order": sort_order,
+            "pages_to_scan": pages_to_scan,
             "max_proposals": int(saved.get("max_proposals", settings.MAX_PROPOSALS)),
             "min_budget": float(saved.get("min_budget", settings.MIN_BUDGET)),
         }
 
     def save_search_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
-        """Salva novas configurações dinâmicas de busca no banco local (Card 6.3)."""
+        """Salva novas configurações dinâmicas de busca no banco local (Card 6.3 & Card 8.1)."""
         current = self.get_search_config()
         if "target_keywords" in new_config:
             val = new_config["target_keywords"]
@@ -276,6 +338,21 @@ class Database:
         if "categories" in new_config:
             val = new_config["categories"]
             current["categories"] = [c.strip() for c in val.split(",") if c.strip()] if isinstance(val, str) else list(val)
+
+        if "search_queries" in new_config:
+            val = new_config["search_queries"]
+            current["search_queries"] = [q.strip() for q in val.split(",") if q.strip()] if isinstance(val, str) else list(val)
+
+        if "sort_order" in new_config:
+            val = str(new_config["sort_order"] or "").strip()
+            if val in ("mais-recentes", "relevancia"):
+                current["sort_order"] = val
+
+        if "pages_to_scan" in new_config:
+            try:
+                current["pages_to_scan"] = max(1, min(5, int(new_config["pages_to_scan"])))
+            except (ValueError, TypeError):
+                pass
 
         if "max_proposals" in new_config:
             try:

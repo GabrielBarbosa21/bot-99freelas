@@ -61,4 +61,13 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 7.5**: Supervisor 24/7 no Windows (Auto-Restart, Lockfile, Logs e Detector Automático de Python).
 - [x] **Card 7.6**: Infraestrutura Pronta para Produção 24/7 (Docker, Render/Railway/VPS, Docs e Validação Completa).
 
+---
+
+### 📌 Fase 8: Interação Inteligente 99Freelas, Radar ao Vivo & Gemini Proativo
+- [x] **Card 8.1**: Crawler Inteligente 99Freelas (Ordenação por Mais Recentes, Multi-Categorias sem `break`, Paginação, Buscas `?q=` e Persistência Rica).
+- [x] **Card 8.2**: Painel Radar ao Vivo & Feed Interativo (Barra Radar, Botão **Buscar Agora**, KPIs Reais, Motivos da Triagem, Modal de Detalhes e Reavaliação de Feed).
+- [x] **Card 8.3**: Gemini Proativo na Geração de Propostas, Refino Rápido de Tom (*Mais Direta*, *Mais Técnica*, *Com Perguntas*) e Diagnóstico Real no Painel.
+- [x] **Card 8.4**: Suíte de Testes Automatizados da Fase 8, Kanban no GitHub e Deploy Validado no Render.
+
+
 

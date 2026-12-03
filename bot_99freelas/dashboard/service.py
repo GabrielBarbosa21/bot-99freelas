@@ -30,6 +30,12 @@ class DashboardService:
         used_today = db.get_today_connections_used()
         remaining_today = max(0, settings.MAX_CONNECTIONS_PER_DAY - used_today)
 
+        projects = list(db._data.get("projects", {}).values())
+        projects_seen = len(projects)
+        projects_approved = sum(1 for p in projects if p.get("status") in ("approved", "proposal_sent"))
+        projects_rejected = sum(1 for p in projects if p.get("status") == "rejected")
+        approval_rate = round((projects_approved / projects_seen * 100), 1) if projects_seen > 0 else 0.0
+
         return DashboardMetrics(
             proposals_sent_count=total_proposals,
             accepted_projects_count=accepted_count,
@@ -38,6 +44,10 @@ class DashboardService:
             pipeline_value=round(pipeline_value, 2),
             connections_used_today=used_today,
             connections_remaining_today=remaining_today,
+            projects_seen_count=projects_seen,
+            projects_approved_count=projects_approved,
+            projects_rejected_count=projects_rejected,
+            approval_rate_percent=approval_rate,
         )
 
 

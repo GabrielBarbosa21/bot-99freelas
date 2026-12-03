@@ -5,7 +5,8 @@ import time
 import logging
 from logging.handlers import RotatingFileHandler
 import urllib.request
-from typing import List, Optional, Callable
+import urllib.parse
+from typing import List, Optional, Callable, Dict, Any, Tuple
 from datetime import datetime
 from pathlib import Path
 
@@ -55,8 +56,8 @@ class FreelasMonitor:
     """Serviço contínuo para monitoramento resiliente de projetos no 99Freelas."""
 
     FEED_URLS = [
-        "https://www.99freelas.com.br/projects?categoria=web-mobile-e-software",
-        "https://www.99freelas.com.br/projects",
+        "https://www.99freelas.com.br/projects?categoria=web-mobile-e-software&order=mais-recentes",
+        "https://www.99freelas.com.br/projects?order=mais-recentes",
     ]
 
     def __init__(
@@ -72,9 +73,60 @@ class FreelasMonitor:
 
         self.project_filter = ProjectFilter()
         self.pricing_calc = PricingCalculator()
-        self.proposal_gen = ProposalGenerator(pricing_calc=self.pricing_calc)
+        self.proposal_gen = ProposalGenerator(pricing_calc=self.pricing_calc, use_ai=True)
         self.last_hourly_report = time.time()
         self._last_session_alert_ts = 0.0
+        self.last_scan_summary: Dict[str, Any] = {}
+
+    def build_target_urls(self, cfg: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
+        """Constrói lista de (rótulo, URL) com ordenação por mais recentes, paginação e buscas por termo (Card 8.1)."""
+        cfg = cfg if cfg is not None else (db.get_search_config() if db else {})
+        categories = cfg.get("categories") or ["web-mobile-e-software"]
+        search_queries = cfg.get("search_queries") or []
+        sort_order = str(cfg.get("sort_order", "mais-recentes") or "mais-recentes").strip()
+        try:
+            pages_to_scan = max(1, min(5, int(cfg.get("pages_to_scan", 2))))
+        except (ValueError, TypeError):
+            pages_to_scan = 2
+
+        targets: List[Tuple[str, str]] = []
+        seen_urls = set()
+
+        def _add(label: str, url: str) -> None:
+            if url not in seen_urls:
+                seen_urls.add(url)
+                targets.append((label, url))
+
+        # 1. Categorias configuradas x páginas
+        for cat in categories:
+            cat = str(cat).strip()
+            if not cat:
+                continue
+            if cat.startswith("http"):
+                _add(cat, cat)
+            else:
+                for page in range(1, pages_to_scan + 1):
+                    params = {"categoria": cat, "order": sort_order}
+                    if page > 1:
+                        params["page"] = str(page)
+                    url = f"https://www.99freelas.com.br/projects?{urllib.parse.urlencode(params)}"
+                    label = f"categoria:{cat}" + (f" (pág {page})" if page > 1 else "")
+                    _add(label, url)
+
+        # 2. Buscas diretas por palavra-chave no 99Freelas (?q=...)
+        for q in search_queries:
+            q = str(q).strip()
+            if not q:
+                continue
+            params = {"q": q, "order": sort_order}
+            url = f"https://www.99freelas.com.br/projects?{urllib.parse.urlencode(params)}"
+            _add(f"busca:'{q}'", url)
+
+        if not targets:
+            for u in self.FEED_URLS:
+                _add(u, u)
+
+        return targets
 
     def log(self, message: str, level: str = "info") -> None:
         """Emite mensagem de log para console, arquivo rotativo e callback web."""
@@ -119,57 +171,58 @@ class FreelasMonitor:
         return None
 
     async def fetch_latest_projects(self) -> List[Project]:
-        """Busca projetos no feed do 99Freelas com resiliência contra falhas."""
+        """Busca projetos em todas as categorias, páginas e termos configurados no 99Freelas (Card 8.1)."""
         cookie_header = session_manager.get_cookie_header()
         headers = {
             **session_manager.DEFAULT_HEADERS,
             "Cookie": cookie_header or "",
         }
 
-        # Constrói URLs dinamicamente a partir das categorias configuradas (Card 6.3)
         cfg = db.get_search_config() if db else {}
-        categories = cfg.get("categories", ["web-mobile-e-software"])
-        target_urls = []
-        for cat in categories:
-            cat = cat.strip()
-            if cat:
-                if cat.startswith("http"):
-                    target_urls.append(cat)
-                else:
-                    target_urls.append(f"https://www.99freelas.com.br/projects?categoria={cat}")
-        if not target_urls:
-            target_urls = self.FEED_URLS
+        targets = self.build_target_urls(cfg)
 
-        all_projects: List[Project] = []
-        for url in target_urls:
+        unique: Dict[str, Project] = {}
+        sources_report: List[Dict[str, Any]] = []
+
+        for label, url in targets:
             if self.stop_requested:
                 break
             html = await self._fetch_url_with_retry(url, headers=headers)
+            found_count = 0
             if html:
                 projects = FreelasParser.parse_projects_page(html)
-                if projects:
-                    all_projects.extend(projects)
-                    break
+                found_count = len(projects)
+                for p in projects:
+                    if p.id not in unique:
+                        unique[p.id] = p
+            sources_report.append({"label": label, "url": url, "found": found_count})
+            self.log(f"   🌐 [{label}] → {found_count} projetos lidos")
 
-        # Remove duplicatas locais pelo ID
-        unique = {}
-        for p in all_projects:
-            if p.id not in unique:
-                unique[p.id] = p
+        self.last_scan_summary = {
+            "sources": sources_report,
+            "urls_scanned": len(sources_report),
+            "total_found": len(unique),
+            "sort_order": cfg.get("sort_order", "mais-recentes"),
+            "categories": cfg.get("categories", []),
+            "search_queries": cfg.get("search_queries", []),
+            "timestamp": datetime.now().strftime("%d/%m %H:%M:%S"),
+        }
         return list(unique.values())
 
-    async def process_project(self, project: Project) -> None:
-        """Executa a triagem completa, precificação e envio/notificação."""
-        if db.is_project_seen(project.id):
-            return
+    async def process_project(self, project: Project, force_reprocess: bool = False) -> str:
+        """Executa a triagem completa, precificação e envio/notificação. Retorna status ('approved'|'rejected'|'skipped')."""
+        if not force_reprocess and db.is_project_seen(project.id):
+            return "skipped"
 
         self.log(f"🔎 Novo Projeto Detectado: '{project.title}' (ID: {project.id})")
         self.log(f"   👥 Concorrência: {project.proposals_count} propostas | 👤 Cliente: {project.client.name} (⭐ {project.client.rating or 'Novo'})")
 
-        # 1. Filtro Sniper
+        # 1. Filtro Sniper (+ Gemini se aplicável)
         eval_result: FilterResult = self.project_filter.evaluate(project)
+        if eval_result.ai_error:
+            self.log(f"   ⚠️ Aviso Gemini IA: {eval_result.ai_error}", level="warning")
 
-        # 2. Persistência do status de triagem
+        # 2. Persistência rica do status de triagem
         status = "approved" if eval_result.accepted else "rejected"
         reasons_text = "; ".join(eval_result.reasons)
         db.record_project(
@@ -183,11 +236,16 @@ class FreelasMonitor:
             score=eval_result.score,
             status=status,
             reasons=reasons_text,
+            description=project.description,
+            category=project.category,
+            matched_tags=eval_result.matched_tags,
+            warnings=eval_result.warnings,
+            ai_analysis=eval_result.ai_analysis,
         )
 
         if not eval_result.accepted:
             self.log(f"   ❌ Descartado (Score: {eval_result.score:.1f}/100): {reasons_text}")
-            return
+            return "rejected"
 
         self.log(f"   ✅ APROVADO! Score Sniper: {eval_result.score:.1f}/100")
         for r in eval_result.reasons:
@@ -196,11 +254,12 @@ class FreelasMonitor:
         # 3. Validação de Conexões Diárias
         if not db.can_send_proposal_today():
             self.log("   ⚠️ Limite diário de conexões atingido! Guardado no banco para amanhã.")
-            return
+            return "approved"
 
-        # 4. Precificação e Geração de Proposta Contextualizada
+        # 4. Precificação e Geração de Proposta Contextualizada (com Gemini se configurado)
         pricing = self.pricing_calc.calculate(project)
-        proposal = self.proposal_gen.generate(project, pricing=pricing)
+        tech_angle = (eval_result.ai_analysis or {}).get("technical_angle", "")
+        proposal = self.proposal_gen.generate(project, pricing=pricing, technical_angle=tech_angle)
 
         prop_id = db.record_proposal(
             project_id=project.id,
@@ -233,6 +292,52 @@ class FreelasMonitor:
             whatsapp_service.send_proposal_alert(project, proposal, prop_id, score=eval_result.score)
         except Exception as e:
             self.log(f"   ⚠️ Aviso WhatsApp: {e}", level="warning")
+
+        return "approved"
+
+    async def run_single_scan(self, cycle_label: str = "Manual") -> Dict[str, Any]:
+        """Executa uma varredura completa sob demanda ou em ciclo e retorna resumo estruturado."""
+        self.log(f"📡 [{cycle_label}] Varrendo oportunidades no 99Freelas...")
+        projects = await self.fetch_latest_projects()
+        self.log(f"📋 {len(projects)} projetos únicos encontrados nesta varredura.")
+
+        new_count = 0
+        approved_count = 0
+        rejected_count = 0
+        for project in projects:
+            if self.stop_requested:
+                break
+            if not db.is_project_seen(project.id):
+                new_count += 1
+                outcome = await self.process_project(project)
+                if outcome == "approved":
+                    approved_count += 1
+                elif outcome == "rejected":
+                    rejected_count += 1
+
+        if new_count == 0:
+            self.log("😴 Nenhum projeto novo desde a última checagem.")
+        else:
+            self.log(f"📊 Resumo [{cycle_label}]: {new_count} novos ({approved_count} aprovados, {rejected_count} descartados).")
+
+        summary = {
+            **self.last_scan_summary,
+            "cycle_label": cycle_label,
+            "total_found": len(projects),
+            "new_found": new_count,
+            "approved_count": approved_count,
+            "rejected_count": rejected_count,
+            "timestamp": datetime.now().strftime("%d/%m %H:%M:%S"),
+        }
+        self.last_scan_summary = summary
+
+        try:
+            from bot_99freelas.crawler.controller import monitor_controller
+            monitor_controller.record_scan_event(summary=summary)
+        except Exception:
+            pass
+
+        return summary
 
     async def run_loop(self, single_run: bool = False) -> None:
         """Inicia o ciclo contínuo de monitoramento resiliente 24h."""
@@ -270,20 +375,7 @@ class FreelasMonitor:
                             except Exception:
                                 pass
 
-                self.log(f"📡 [Ciclo #{cycle}] Varrendo feed de novos projetos do 99Freelas...")
-                projects = await self.fetch_latest_projects()
-                self.log(f"📋 {len(projects)} projetos encontrados na listagem atual.")
-
-                new_count = 0
-                for project in projects:
-                    if self.stop_requested:
-                        break
-                    if not db.is_project_seen(project.id):
-                        new_count += 1
-                        await self.process_project(project)
-
-                if new_count == 0:
-                    self.log("😴 Nenhum projeto novo desde a última checagem.")
+                await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
 
                 # Disparo periódico de relatório de 1 hora no WhatsApp (Card 6.6)
                 now_ts = time.time()
@@ -295,13 +387,6 @@ class FreelasMonitor:
                         whatsapp_service.send_hourly_report()
                     except Exception as e:
                         self.log(f"⚠️ Aviso no relatório horário WhatsApp: {e}", level="warning")
-
-                # Atualiza evento de scan no controller se importável
-                try:
-                    from bot_99freelas.crawler.controller import monitor_controller
-                    monitor_controller.record_scan_event()
-                except Exception:
-                    pass
 
             except Exception as e:
                 self.log(f"❌ Erro recuperável durante ciclo de varredura: {e}", level="error")

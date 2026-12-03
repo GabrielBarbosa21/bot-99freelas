@@ -146,7 +146,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "configured": gemini_service.is_configured(),
                 "model": gemini_service.model,
+                "api_version": gemini_service.api_version,
                 "has_key": bool(gemini_service.get_api_key()),
+                "last_error": gemini_service.last_error or "",
+                "source": "env" if os.getenv("GEMINI_API_KEY") else "file",
             })
 
         elif path == "/api/proposals/pending":
@@ -253,9 +256,235 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             res = monitor_controller.stop()
             self._send_json(res)
 
+        elif parsed.path == "/api/monitor/scan-now":
+            res = monitor_controller.trigger_scan_now()
+            self._send_json(res, 200 if res.get("success") else 409)
+
         elif parsed.path == "/api/monitor/clear-logs":
             monitor_controller.clear_logs()
             self._send_json({"success": True})
+
+        elif parsed.path == "/api/ai/test":
+            from bot_99freelas.intelligence.gemini import gemini_service
+            res = gemini_service.test_connection()
+            self._send_json(res, 200 if res.get("ok") else 400)
+
+        elif parsed.path == "/api/projects/re-evaluate":
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.filters.relevance import ProjectFilter
+
+            use_ai = bool(data.get("use_ai", False))
+            pf = ProjectFilter()
+            projects_map = db._data.get("projects", {})
+            approved_cnt = 0
+            rejected_cnt = 0
+
+            for pid, pinfo in list(projects_map.items()):
+                if pinfo.get("status") == "proposal_sent":
+                    approved_cnt += 1
+                    continue
+                proj_obj = Project(
+                    id=str(pid),
+                    url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{pid}",
+                    title=pinfo.get("title") or "Projeto 99Freelas",
+                    description=pinfo.get("description") or pinfo.get("title") or "",
+                    category=pinfo.get("category") or "Web, Mobile e Software",
+                    budget_min=pinfo.get("budget_min"),
+                    budget_max=pinfo.get("budget_max"),
+                    proposals_count=int(pinfo.get("proposals_count", 0)),
+                    client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+                )
+                ev = pf.evaluate(proj_obj, force_ai=use_ai)
+                new_status = "approved" if ev.accepted else "rejected"
+                if new_status == "approved":
+                    approved_cnt += 1
+                else:
+                    rejected_cnt += 1
+                db.update_project(str(pid), {
+                    "score": ev.score,
+                    "status": new_status,
+                    "reasons": "; ".join(ev.reasons),
+                    "matched_tags": ev.matched_tags,
+                    "warnings": ev.warnings,
+                    "ai_analysis": ev.ai_analysis or pinfo.get("ai_analysis"),
+                })
+
+            total = len(projects_map)
+            monitor_controller.add_log(
+                f"🔄 Feed reavaliado com filtros atuais: {total} projetos ({approved_cnt} aprovados, {rejected_cnt} descartados)."
+            )
+            self._send_json({
+                "success": True,
+                "total": total,
+                "approved": approved_cnt,
+                "rejected": rejected_cnt,
+                "message": f"Reavaliação concluída: {approved_cnt} aprovados e {rejected_cnt} descartados.",
+            })
+
+        elif parsed.path == "/api/projects/analyze-ai":
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.filters.relevance import ProjectFilter
+
+            project_id = str(data.get("project_id", "")).strip()
+            pinfo = db.get_project(project_id)
+            if not pinfo:
+                self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
+                return
+
+            proj_obj = Project(
+                id=project_id,
+                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
+                title=pinfo.get("title") or "Projeto 99Freelas",
+                description=pinfo.get("description") or pinfo.get("title") or "",
+                category=pinfo.get("category") or "Web, Mobile e Software",
+                budget_min=pinfo.get("budget_min"),
+                budget_max=pinfo.get("budget_max"),
+                proposals_count=int(pinfo.get("proposals_count", 0)),
+                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+            )
+            ev = ProjectFilter().evaluate(proj_obj, force_ai=True)
+            new_status = "approved" if ev.accepted else (pinfo.get("status") if pinfo.get("status") == "proposal_sent" else "rejected")
+            updated = db.update_project(project_id, {
+                "score": ev.score,
+                "status": new_status,
+                "reasons": "; ".join(ev.reasons),
+                "matched_tags": ev.matched_tags,
+                "warnings": ev.warnings,
+                "ai_analysis": ev.ai_analysis,
+            })
+            monitor_controller.add_log(
+                f"🤖 Análise Gemini sob demanda para '{proj_obj.title}': Score {ev.score:.0f}/100 ({new_status})."
+            )
+            self._send_json({
+                "success": True,
+                "project": updated,
+                "ai_analysis": ev.ai_analysis,
+                "ai_error": ev.ai_error,
+            })
+
+        elif parsed.path == "/api/projects/create-proposal":
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.pricing.calculator import PricingCalculator
+            from bot_99freelas.proposals.generator import ProposalGenerator
+
+            project_id = str(data.get("project_id", "")).strip()
+            style = str(data.get("style", "equilibrada") or "equilibrada").strip()
+            pinfo = db.get_project(project_id)
+            if not pinfo:
+                self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
+                return
+
+            proj_obj = Project(
+                id=project_id,
+                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
+                title=pinfo.get("title") or "Projeto 99Freelas",
+                description=pinfo.get("description") or pinfo.get("title") or "",
+                category=pinfo.get("category") or "Web, Mobile e Software",
+                budget_min=pinfo.get("budget_min"),
+                budget_max=pinfo.get("budget_max"),
+                proposals_count=int(pinfo.get("proposals_count", 0)),
+                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+            )
+            pricing = PricingCalculator().calculate(proj_obj)
+            tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
+            proposal = ProposalGenerator(use_ai=True).generate(
+                proj_obj,
+                pricing=pricing,
+                use_ai=True,
+                style=style,
+                technical_angle=tech_angle,
+            )
+            prop_id = db.record_proposal(
+                project_id=project_id,
+                price=proposal.price,
+                delivery_days=proposal.delivery_days,
+                proposal_text=proposal.text,
+                status="pending_approval",
+            )
+            if pinfo.get("status") == "rejected":
+                db.update_project(project_id, {"status": "approved"})
+            monitor_controller.add_log(
+                f"✍️ Proposta #{prop_id} gerada ({'Gemini IA' if proposal.used_gemini else 'Template'}) para '{proj_obj.title}' e enviada para a Fila de Aprovação."
+            )
+            self._send_json({
+                "success": True,
+                "proposal_id": prop_id,
+                "used_gemini": proposal.used_gemini,
+                "proposal": {
+                    "id": prop_id,
+                    "project_id": project_id,
+                    "project_title": proj_obj.title,
+                    "price": proposal.price,
+                    "delivery_days": proposal.delivery_days,
+                    "proposal_text": proposal.text,
+                },
+                "message": f"Proposta #{prop_id} gerada {'com Gemini IA' if proposal.used_gemini else '(template)'} e adicionada à Fila de Aprovação!",
+            })
+
+        elif parsed.path == "/api/proposals/regenerate":
+            from bot_99freelas.models.project import Project, ClientProfile
+            from bot_99freelas.pricing.calculator import PricingEstimate
+            from bot_99freelas.proposals.generator import ProposalGenerator
+            from bot_99freelas.intelligence.gemini import gemini_service
+
+            prop_id_raw = data.get("proposal_id")
+            style = str(data.get("style", "equilibrada") or "equilibrada").strip()
+            try:
+                prop_id = int(prop_id_raw)
+            except (TypeError, ValueError):
+                self._send_json({"success": False, "error": "ID da proposta inválido."}, 400)
+                return
+
+            target_prop = None
+            for p in db._data.get("proposals", []):
+                if p.get("id") == prop_id:
+                    target_prop = p
+                    break
+            if not target_prop:
+                self._send_json({"success": False, "error": f"Proposta #{prop_id} não encontrada."}, 404)
+                return
+
+            proj_id = str(target_prop.get("project_id", ""))
+            pinfo = db.get_project(proj_id) or {}
+            proj_obj = Project(
+                id=proj_id or f"prop-{prop_id}",
+                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
+                title=pinfo.get("title") or "Projeto 99Freelas",
+                description=pinfo.get("description") or pinfo.get("title") or "",
+                category=pinfo.get("category") or "Web, Mobile e Software",
+                budget_min=pinfo.get("budget_min"),
+                budget_max=pinfo.get("budget_max"),
+                proposals_count=int(pinfo.get("proposals_count", 0)),
+                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+            )
+            cur_price = float(data.get("price") or target_prop.get("price") or 200.0)
+            cur_days = int(target_prop.get("delivery_days") or 2)
+            est = PricingEstimate(
+                suggested_price=cur_price,
+                standard_price=round(cur_price * 1.2, 2),
+                discount_applied_percent=20.0,
+                estimated_hours=max(2.0, float(cur_days * 4)),
+                effective_hourly_rate=round(cur_price / max(2.0, float(cur_days * 4)), 2),
+                delivery_days=cur_days,
+                pricing_rationale="Refino manual via painel",
+            )
+            tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
+            regen = ProposalGenerator(use_ai=True).generate(
+                proj_obj,
+                pricing=est,
+                use_ai=True,
+                style=style,
+                technical_angle=tech_angle,
+            )
+            db.update_proposal_text(prop_id, regen.text, price=cur_price)
+            self._send_json({
+                "success": True,
+                "proposal_id": prop_id,
+                "proposal_text": regen.text,
+                "used_gemini": regen.used_gemini,
+                "style": style,
+                "ai_error": gemini_service.last_error if not regen.used_gemini else "",
+            })
 
         elif parsed.path == "/api/auth/login":
             res = login_manager.start_login()

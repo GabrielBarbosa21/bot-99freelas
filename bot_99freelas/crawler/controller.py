@@ -30,6 +30,10 @@ class MonitorController:
         self._started_at: Optional[float] = None
         self._last_scan_time: Optional[str] = None
         self._last_scan_ts: Optional[float] = None
+        self._next_scan_ts: Optional[float] = None
+        self._last_scan_summary: Dict[str, Any] = {}
+        self._scan_in_progress = False
+        self._manual_scan_lock = threading.Lock()
         self._cycles_count = 0
         self._restart_count = 0
         self._last_error: Optional[str] = None
@@ -148,13 +152,42 @@ class MonitorController:
             self.add_log("⏳ Solicitando parada suave do monitor...")
             return {"success": True, "message": "Solicitação de parada enviada."}
 
-    def record_scan_event(self) -> None:
+    def record_scan_event(self, summary: Optional[Dict[str, Any]] = None) -> None:
         """Registra a conclusão de um ciclo de varredura bem-sucedido."""
+        now = time.time()
         self._last_scan_time = datetime.now().strftime("%d/%m %H:%M:%S")
-        self._last_scan_ts = time.time()
+        self._last_scan_ts = now
+        self._next_scan_ts = now + self._interval_seconds
         self._cycles_count += 1
+        if summary:
+            self._last_scan_summary = dict(summary)
         # Varredura bem-sucedida reseta o backoff do Watchdog
         self._current_backoff = self.initial_backoff_seconds
+
+    def trigger_scan_now(self) -> Dict[str, Any]:
+        """Executa uma varredura imediata sob demanda no 99Freelas (Card 8.1)."""
+        if not self._manual_scan_lock.acquire(blocking=False):
+            return {"success": False, "message": "Já existe uma varredura em andamento."}
+        self._scan_in_progress = True
+        try:
+            self.add_log("⚡ Varredura imediata solicitada pelo Painel Web...")
+            monitor_instance = self._create_monitor(self._interval_seconds)
+            summary = asyncio.run(monitor_instance.run_single_scan(cycle_label="Busca Manual"))
+            return {
+                "success": True,
+                "message": (
+                    f"Varredura concluída: {summary.get('total_found', 0)} projetos lidos, "
+                    f"{summary.get('new_found', 0)} novos ({summary.get('approved_count', 0)} aprovados)."
+                ),
+                "summary": summary,
+            }
+        except Exception as e:
+            self._last_error = str(e)
+            self.add_log(f"❌ Erro na varredura manual: {e}")
+            return {"success": False, "message": f"Erro ao varrer 99Freelas: {e}"}
+        finally:
+            self._scan_in_progress = False
+            self._manual_scan_lock.release()
 
     def get_health(self) -> Dict[str, Any]:
         """Retorna resumo de saúde para /health (Docker, Render, UptimeRobot e Supervisor)."""
@@ -176,17 +209,25 @@ class MonitorController:
         }
 
     def get_status(self) -> Dict[str, Any]:
-        """Retorna o estado operacional consolidado do monitor e sessão."""
+        """Retorna o estado operacional consolidado do monitor, radar e sessão."""
         session_health = session_manager.verify_session_health()
         connections_today = db.get_today_connections_used()
+        next_scan_in = 0
+        if self.is_running and self._next_scan_ts:
+            next_scan_in = max(0, int(self._next_scan_ts - time.time()))
         return {
             "active": self.is_running,
             "running": self.is_running,
+            "scan_in_progress": self._scan_in_progress,
             "uptime_seconds": self.uptime_seconds,
+            "interval_seconds": self._interval_seconds,
+            "next_scan_in_seconds": next_scan_in,
             "cycles_completed": self._cycles_count,
             "restart_count": self._restart_count,
             "last_error": self._last_error,
             "last_scan": self._last_scan_time or "Nenhuma varredura ainda",
+            "last_scan_summary": self._last_scan_summary,
+            "search_config": db.get_search_config(),
             "connections_used": connections_today,
             "max_connections": settings.MAX_CONNECTIONS_PER_DAY,
             "auto_submit_enabled": settings.AUTO_SUBMIT_ENABLED,

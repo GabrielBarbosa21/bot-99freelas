@@ -307,5 +307,100 @@ class GeminiService:
             json_mode=False,
         )
 
+    def test_connection(self) -> Dict[str, Any]:
+        """Testa a chave Gemini atualmente carregada (.env ou arquivo) e retorna diagnóstico real."""
+        import time as _time
+        if not self.is_configured():
+            return {
+                "ok": False,
+                "model": self.model,
+                "latency_ms": 0,
+                "error": "Nenhuma GEMINI_API_KEY configurada no ambiente (.env / Render).",
+            }
+        started = _time.perf_counter()
+        reply = self.call_gemini("Responda apenas: OK", timeout=12)
+        latency_ms = int((_time.perf_counter() - started) * 1000)
+        if reply:
+            return {
+                "ok": True,
+                "model": self.model,
+                "api_version": self.api_version,
+                "latency_ms": latency_ms,
+                "reply": reply[:80],
+                "error": "",
+            }
+        return {
+            "ok": False,
+            "model": self.model,
+            "api_version": self.api_version,
+            "latency_ms": latency_ms,
+            "error": self.last_error or "Falha desconhecida ao consultar o Google Gemini.",
+        }
+
+    def generate_proposal(
+        self,
+        project: Project,
+        price: float,
+        delivery_days: int,
+        style: str = "equilibrada",
+        technical_angle: str = "",
+    ) -> Optional[str]:
+        """Redige uma proposta comercial personalizada com IA Gemini para o 99Freelas (Card 8.3)."""
+        if not self.is_configured():
+            return None
+
+        style_guides = {
+            "direta": (
+                "Estilo ULTRA-DIRETO: máximo 8 a 10 linhas no total, sem enrolação, "
+                "mostrando domínio imediato do problema, valor, prazo e convite rápido para conversar."
+            ),
+            "tecnica": (
+                "Estilo TÉCNICO E CONSULTIVO: destaque arquitetura limpa, automação confiável, "
+                "tratamento de erros, testes e entrega documentada em etapas claras."
+            ),
+            "perguntas": (
+                "Estilo CONSULTIVO COM PERGUNTAS: comece mostrando entendimento específico do pedido e "
+                "inclua exatamente 2 perguntas técnicas curtas e inteligentes para estimular o cliente a responder no chat."
+            ),
+            "equilibrada": (
+                "Estilo EQUILIBRADO: humano, confiante, consultivo e persuasivo, com foco no resultado de negócio "
+                "e nos detalhes específicos mencionados pelo cliente."
+            ),
+        }
+        chosen_guide = style_guides.get(style, style_guides["equilibrada"])
+        client_name = project.client.name if project.client.name and project.client.name != "Cliente" else ""
+
+        system_prompt = (
+            "Você é um Desenvolvedor de Software Freelancer sênior especialista em Python, Automação, APIs, Web Scraping, Bots e IA no 99Freelas.\n"
+            "Escreva uma proposta pronta para envio em português do Brasil.\n"
+            f"{chosen_guide}\n"
+            "Regras obrigatórias:\n"
+            "1. Cite elementos concretos do título/descrição do projeto (nunca pareça texto genérico de copiar-e-colar).\n"
+            "2. NÃO use placeholders como [Seu Nome], [Empresa] ou [Link].\n"
+            "3. Inclua claramente o valor de investimento e o prazo informados, além de suporte/garantia de 7 dias pós-entrega.\n"
+            "4. Proteja o escopo de forma elegante (extras futuros podem ser combinados à parte).\n"
+            "5. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas."
+        )
+
+        prompt_parts = [
+            f"Cliente: {client_name or 'Não informado'}",
+            f"Título do Projeto: {project.title}",
+            f"Descrição do Projeto: {project.description or project.title}",
+            f"Orçamento do Anúncio: R$ {project.budget_min or 0:.2f} a R$ {project.budget_max or 0:.2f}",
+            f"Concorrência atual: {project.proposals_count} propostas",
+            f"Valor da nossa proposta: R$ {price:.2f}",
+            f"Prazo estimado: {delivery_days} dia(s) úteis",
+        ]
+        if technical_angle:
+            prompt_parts.append(f"Ângulo técnico sugerido: {technical_angle}")
+        prompt_parts.append("\nEscreva apenas o texto final da proposta pronto para enviar:")
+
+        return self.call_gemini(
+            prompt="\n".join(prompt_parts),
+            system_instruction=system_prompt,
+            json_mode=False,
+            timeout=25,
+        )
+
 
 gemini_service = GeminiService()
