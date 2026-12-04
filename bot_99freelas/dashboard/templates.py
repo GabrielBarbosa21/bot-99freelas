@@ -206,6 +206,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 <span>💬 Chat 99Freelas & IA</span>
                 <span id="tab-chat-badge" class="bg-sky-500/20 text-sky-300 text-[10px] px-1.5 py-0.2 rounded-full font-bold">0</span>
             </button>
+            <button onclick="switchTab('tab-analytics'); fetchConversionAnalytics();" id="nav-tab-analytics" class="px-4 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition flex items-center space-x-1.5">
+                <span>📊 Conversão</span>
+            </button>
             <button onclick="switchTab('tab-profile')" id="nav-tab-profile" class="px-4 py-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition flex items-center space-x-1.5">
                 <span>👤 Meu Portfólio IA</span>
             </button>
@@ -441,7 +444,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     <h2 class="text-sm font-bold text-white">💬 Caixa de Entrada 99Freelas</h2>
                     <span id="chat-inbox-stats" class="text-[11px] text-slate-400 bg-slate-900 border border-slate-800 px-2.5 py-0.5 rounded-full">0 conversas</span>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center flex-wrap gap-2">
+                    <button onclick="toggleFollowupRadar()" id="btn-toggle-followup" class="text-xs bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-medium px-3 py-1.5 rounded-lg border border-amber-500/30 transition flex items-center space-x-1.5">
+                        <span>🔁 Radar Follow-up</span>
+                        <span id="followup-radar-badge" class="bg-amber-500/30 text-amber-100 text-[10px] px-1.5 rounded-full font-bold">0</span>
+                    </button>
                     <button onclick="toggleChatPlayground()" id="btn-toggle-playground" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium px-3 py-1.5 rounded-lg border border-slate-700 transition">
                         🧪 Simulador IA
                     </button>
@@ -449,6 +456,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         🔄 Sincronizar
                     </button>
                 </div>
+            </div>
+
+            <!-- Radar de Follow-up 24h/48h (Card 12.2) -->
+            <div id="followup-radar-panel" class="hidden bg-slate-900/90 border border-amber-500/30 rounded-xl p-4 space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                        <h3 class="text-xs font-bold text-amber-200">🔁 Radar de Follow-up Inteligente (Conversas Paradas)</h3>
+                        <p class="text-[11px] text-slate-400" id="followup-radar-subtitle">Reative clientes que pararam de responder há ≥ 24h com mensagens curtas e humanas (anti-spam ativo).</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button onclick="fetchFollowups()" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1 rounded-lg border border-slate-700 transition">↻ Atualizar</button>
+                        <button onclick="toggleFollowupRadar()" class="text-xs text-slate-400 hover:text-white px-2 py-1">✕</button>
+                    </div>
+                </div>
+                <div id="followup-radar-list" class="space-y-2.5"></div>
             </div>
 
             <!-- Simulador / Playground IA (Oculto por padrão para não poluir o chat) -->
@@ -525,11 +547,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                             onkeydown="handleChatComposerKey(event)"
                             placeholder="Selecione uma conversa para responder..."
                             class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none disabled:opacity-50"></textarea>
-                        <div class="flex items-center justify-between gap-2">
-                            <button id="btn-chat-suggest" onclick="suggestActiveChatReply()" disabled
-                                class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 disabled:opacity-40 text-purple-200 border border-purple-500/30 px-3 py-1.5 rounded-lg font-medium transition">
-                                ✨ Sugerir com Gemini
-                            </button>
+                        <div class="flex items-center justify-between flex-wrap gap-2">
+                            <div class="flex items-center flex-wrap gap-1.5">
+                                <button id="btn-chat-suggest" onclick="suggestActiveChatReply()" disabled
+                                    class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 disabled:opacity-40 text-purple-200 border border-purple-500/30 px-2.5 py-1.5 rounded-lg font-medium transition">
+                                    ✨ Sugerir IA
+                                </button>
+                                <button id="btn-chat-miniscope" onclick="triggerClosingHelper('mini_scope')" disabled title="Gera um resumo claro de entregas, prazo e garantia para fechar o contrato"
+                                    class="text-[11px] bg-indigo-600/20 hover:bg-indigo-600/35 disabled:opacity-40 text-indigo-200 border border-indigo-500/30 px-2.5 py-1.5 rounded-lg font-medium transition">
+                                    📋 Mini-Escopo
+                                </button>
+                                <button id="btn-chat-extrascope" onclick="triggerClosingHelper('extra_scope')" disabled title="Gera resposta educada de No-Free-Work orçando um pedido extra à parte"
+                                    class="text-[11px] bg-amber-600/20 hover:bg-amber-600/35 disabled:opacity-40 text-amber-200 border border-amber-500/30 px-2.5 py-1.5 rounded-lg font-medium transition">
+                                    🛡️ Orçar Extra
+                                </button>
+                            </div>
                             <div class="flex items-center gap-2">
                                 <span class="hidden sm:inline text-[10px] text-slate-500">Ctrl+Enter envia</span>
                                 <button id="btn-chat-send" onclick="sendActiveChatReply()" disabled
@@ -567,6 +599,34 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 <button type="button" onclick="applySearchPreset('bots_ia')" class="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 transition">🤖 Bots, WhatsApp &amp; IA</button>
                 <button type="button" onclick="applySearchPreset('scraping')" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border border-sky-500/30 transition">🕷️ Scraping, APIs &amp; Dados</button>
                 <button type="button" onclick="applySearchPreset('quickwins')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 transition">⚡ Quick Wins (≤8 prop.)</button>
+            </div>
+
+            <!-- Estratégia de Precificação IA (Card 12.1) -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                        <h3 class="text-xs font-bold text-emerald-300">💰 Estratégia de Precificação Inteligente (Gemini + Modos)</h3>
+                        <p class="text-[11px] text-slate-400">O Gemini estima horas e prazo reais do escopo e aplica o posicionamento escolhido abaixo.</p>
+                    </div>
+                    <div class="flex items-center gap-2 text-xs">
+                        <span class="text-[11px] text-slate-400">Janela Follow-up (h):</span>
+                        <input type="number" min="4" max="168" id="filter-followup-hours" value="24" class="w-16 bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 text-center">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <button type="button" id="strat-btn-conquista" onclick="setPricingStrategy('conquista')" class="pricing-strat-btn text-left p-3 rounded-xl border border-slate-800 bg-slate-950/70 hover:border-emerald-500/50 transition space-y-1">
+                        <div class="font-bold text-emerald-300">🎯 Conquista (Conta Nova)</div>
+                        <div class="text-[11px] text-slate-400">Desconto 30% + prazos enxutos para fechar as primeiras 5⭐ rápido.</div>
+                    </button>
+                    <button type="button" id="strat-btn-equilibrado" onclick="setPricingStrategy('equilibrado')" class="pricing-strat-btn text-left p-3 rounded-xl border border-slate-800 bg-slate-950/70 hover:border-indigo-500/50 transition space-y-1">
+                        <div class="font-bold text-indigo-300">⚖️ Equilibrado</div>
+                        <div class="text-[11px] text-slate-400">Desconto 15% combinando boa taxa de resposta e margem saudável.</div>
+                    </button>
+                    <button type="button" id="strat-btn-premium" onclick="setPricingStrategy('premium')" class="pricing-strat-btn text-left p-3 rounded-xl border border-slate-800 bg-slate-950/70 hover:border-amber-500/50 transition space-y-1">
+                        <div class="font-bold text-amber-300">💎 Margem Cheia (Premium)</div>
+                        <div class="text-[11px] text-slate-400">Valor cheio de mercado (0% desconto) focado em ticket médio maior.</div>
+                    </button>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -670,7 +730,80 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
         </section>
 
-        <!-- ABA 7: MEU PERFIL & PORTFÓLIO PARA O GEMINI (Card 10.2) -->
+        <!-- ABA 7: ANALYTICS DE CONVERSÃO (Card 12.4) -->
+        <section id="tab-analytics" class="tab-content hidden space-y-4">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                    <h2 class="text-sm font-bold text-white">📊 Analytics de Conversão &amp; Funil Real</h2>
+                    <p class="text-xs text-slate-400">Descubra qual estilo de proposta, concorrência, faixa de preço e stack gera mais respostas no chat.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="fetchConversionAnalytics()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+                        ↻ Atualizar Funil
+                    </button>
+                    <button id="btn-analytics-diagnose" onclick="runConversionDiagnosis()" class="text-xs bg-purple-600 hover:bg-purple-500 text-white font-semibold px-4 py-1.5 rounded-lg transition shadow">
+                        🤖 Gerar Diagnóstico IA
+                    </button>
+                </div>
+            </div>
+
+            <!-- KPIs do Funil -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+                    <div class="text-slate-400">Propostas Enviadas</div>
+                    <div id="an-sent" class="text-2xl font-bold text-white mt-1">0</div>
+                    <div id="an-avg-ticket" class="text-[11px] text-slate-500 mt-1">Ticket médio: R$ 0</div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+                    <div class="text-slate-400">Respostas no Chat</div>
+                    <div id="an-replied" class="text-2xl font-bold text-sky-400 mt-1">0</div>
+                    <div id="an-reply-rate" class="text-[11px] text-sky-300 mt-1">Taxa de resposta: 0%</div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+                    <div class="text-slate-400">Contratos Fechados</div>
+                    <div id="an-accepted" class="text-2xl font-bold text-emerald-400 mt-1">0</div>
+                    <div id="an-win-rate" class="text-[11px] text-emerald-300 mt-1">Taxa de fechamento: 0%</div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+                    <div class="text-slate-400">Faturamento Fechado</div>
+                    <div id="an-revenue" class="text-2xl font-bold text-emerald-400 mt-1">R$ 0</div>
+                    <div id="an-approval-rate" class="text-[11px] text-slate-500 mt-1">Aprovação Sniper: 0%</div>
+                </div>
+            </div>
+
+            <!-- Diagnóstico IA / Insights -->
+            <div class="bg-purple-950/20 border border-purple-500/30 rounded-xl p-4 space-y-2 text-xs">
+                <div class="flex items-center justify-between">
+                    <span class="font-bold text-purple-200">🤖 Diagnóstico &amp; Próximas Ações</span>
+                    <span id="an-diag-badge" class="text-[10px] text-purple-300/80">Resumo automático</span>
+                </div>
+                <div id="an-diagnosis-box" class="text-slate-200 whitespace-pre-wrap leading-relaxed text-xs">
+                    Carregando métricas de conversão...
+                </div>
+            </div>
+
+            <!-- Quebras Comparativas -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <h3 class="font-bold text-slate-200">👥 Por Concorrência no Envio</h3>
+                    <div id="an-table-comp" class="space-y-1.5 text-[11px]"></div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <h3 class="font-bold text-slate-200">✍️ Por Estilo de Proposta</h3>
+                    <div id="an-table-style" class="space-y-1.5 text-[11px]"></div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <h3 class="font-bold text-slate-200">💰 Por Faixa de Preço</h3>
+                    <div id="an-table-price" class="space-y-1.5 text-[11px]"></div>
+                </div>
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <h3 class="font-bold text-slate-200">🎯 Por Tag / Stack &amp; Horário</h3>
+                    <div id="an-table-tags" class="space-y-1.5 text-[11px]"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ABA 8: MEU PERFIL & PORTFÓLIO PARA O GEMINI (Card 10.2) -->
         <section id="tab-profile" class="tab-content hidden space-y-4">
             <div class="flex items-center justify-between flex-wrap gap-2">
                 <div>
@@ -1202,6 +1335,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 updateSessionBadge(sess);
                 await fetchAIStatus();
                 await fetchRealConversations();
+                await fetchFollowups();
             } catch (err) {
                 console.error("Erro na busca de dados:", err);
             }
@@ -1390,6 +1524,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
             if (btnSuggest) btnSuggest.disabled = false;
             if (btnSend) btnSend.disabled = false;
+            const btnMini = document.getElementById('btn-chat-miniscope');
+            const btnExtra = document.getElementById('btn-chat-extrascope');
+            if (btnMini) btnMini.disabled = false;
+            if (btnExtra) btnExtra.disabled = false;
 
             if (chatThreadCache[activeConversationId]) {
                 renderChatThread(chatThreadCache[activeConversationId]);
@@ -3013,6 +3151,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 if (connEl) connEl.value = cfg.max_connections_per_day || 3;
                 if (autoEnEl) autoEnEl.checked = !!cfg.auto_submit_enabled;
                 if (autoScEl) autoScEl.value = cfg.auto_submit_min_score ?? 90;
+                const fuEl = document.getElementById('filter-followup-hours');
+                if (fuEl) fuEl.value = cfg.followup_hours || 24;
+                highlightPricingStrategy(cfg.pricing_strategy || 'conquista');
             } catch (e) {
                 console.error("Erro ao carregar filtros:", e);
             }
@@ -3046,7 +3187,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         min_budget: minBudget,
                         max_connections_per_day: maxConn,
                         auto_submit_enabled: autoEnabled,
-                        auto_submit_min_score: autoMinScore
+                        auto_submit_min_score: autoMinScore,
+                        pricing_strategy: window._activePricingStrategy || 'conquista',
+                        followup_hours: document.getElementById('filter-followup-hours')?.value || 24
                     })
                 }).then(r => r.json());
 
@@ -3061,6 +3204,251 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             } catch (e) {
                 showToast("Erro ao salvar filtros: " + e.message, 'error');
+            }
+        }
+
+        // --- Fase 12: Radar de Follow-up, Assistente de Fechamento, Estratégia & Analytics ---
+
+        function toggleFollowupRadar() {
+            const p = document.getElementById('followup-radar-panel');
+            if (!p) return;
+            p.classList.toggle('hidden');
+            if (!p.classList.contains('hidden')) fetchFollowups();
+        }
+
+        async function fetchFollowups() {
+            try {
+                const res = await fetch('/api/followups').then(r => r.json());
+                const items = Array.isArray(res.items) ? res.items : [];
+                const badge = document.getElementById('followup-radar-badge');
+                if (badge) badge.textContent = items.length;
+                const sub = document.getElementById('followup-radar-subtitle');
+                if (sub) sub.textContent = `Reative clientes que pararam de responder há ≥ ${res.followup_hours || 24}h com mensagens curtas e humanas (anti-spam ativo).`;
+                const list = document.getElementById('followup-radar-list');
+                if (!list) return;
+                if (items.length === 0) {
+                    list.innerHTML = '<div class="text-xs text-slate-500 text-center py-4">Tudo em dia! Nenhuma conversa parada precisando de follow-up agora.</div>';
+                    return;
+                }
+                list.innerHTML = items.map(it => {
+                    const cid = escapeHtml(String(it.conversation_id));
+                    return `
+                        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold ${it.priority === 'alta' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-slate-800 text-slate-300'}">${it.priority === 'alta' ? '🔥' : '🕒'} ${it.hours_silent}h sem resposta</span>
+                                        <strong class="text-xs text-slate-100">${escapeHtml(it.sender_name)}</strong>
+                                        <span class="text-[11px] text-sky-400 truncate">${escapeHtml(it.project_title)}</span>
+                                    </div>
+                                    <div class="text-[11px] text-slate-500 truncate mt-0.5">Última: ${escapeHtml(it.last_text || '-')}</div>
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <button onclick="generateFollowupUI('${cid}')" class="text-[11px] bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/30 px-2.5 py-1 rounded-lg transition">✨ Gerar IA</button>
+                                    <button onclick="sendFollowupUI('${cid}')" class="text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-2.5 py-1 rounded-lg transition">📤 Enviar</button>
+                                    <button onclick="dismissFollowupUI('${cid}')" title="Ignorar por enquanto" class="text-[11px] bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 px-2 py-1 rounded-lg transition">🔕</button>
+                                </div>
+                            </div>
+                            <textarea id="fu-text-${cid}" rows="2" placeholder="Clique em ✨ Gerar IA ou escreva seu follow-up curto aqui..."
+                                class="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500">${escapeHtml(it.followup_draft || '')}</textarea>
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) {
+                console.error("Erro ao buscar follow-ups:", e);
+            }
+        }
+
+        async function generateFollowupUI(convId) {
+            showToast('✨ Gerando follow-up humano com Gemini...', 'info');
+            try {
+                const res = await fetch('/api/followups/generate', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ conversation_id: convId })
+                }).then(r => r.json());
+                if (res.success) {
+                    const ta = document.getElementById('fu-text-' + convId);
+                    if (ta) ta.value = res.text || '';
+                    showToast(res.used_gemini ? '✨ Follow-up gerado com Gemini!' : '✨ Follow-up curto preparado!', 'success');
+                } else {
+                    showToast(res.error || 'Erro ao gerar follow-up.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        async function sendFollowupUI(convId) {
+            const ta = document.getElementById('fu-text-' + convId);
+            const text = (ta?.value || '').trim();
+            if (!confirm("Enviar este follow-up agora no chat do 99Freelas?")) return;
+            try {
+                const res = await fetch('/api/followups/send', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ conversation_id: convId, text: text })
+                }).then(r => r.json());
+                showToast(res.message || 'Follow-up enviado!', res.success ? 'success' : 'error');
+                if (res.success) {
+                    await fetchFollowups();
+                    await fetchRealConversations();
+                }
+            } catch (e) {
+                showToast('Erro ao enviar follow-up: ' + e.message, 'error');
+            }
+        }
+
+        async function dismissFollowupUI(convId) {
+            try {
+                await fetch('/api/followups/dismiss', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ conversation_id: convId })
+                });
+                showToast('🔕 Follow-up dispensado.', 'info');
+                await fetchFollowups();
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        async function triggerClosingHelper(mode) {
+            if (!activeConversationId) return;
+            let extraDetail = '';
+            let extraPrice = null;
+            let extraDays = null;
+            if (mode === 'extra_scope') {
+                extraDetail = prompt("Qual funcionalidade extra o cliente pediu? (deixe em branco para usar a última mensagem do chat)") || '';
+                const rawVal = prompt("Qual valor adicional sugerir em R$? (opcional, ex: 120)") || '';
+                if (rawVal.trim()) {
+                    const parsedVal = parseFloat(rawVal.replace(',', '.'));
+                    if (!isNaN(parsedVal) && parsedVal > 0) extraPrice = parsedVal;
+                }
+            }
+            const label = mode === 'mini_scope' ? '📋 Montando Mini-Escopo de fechamento...' : '🛡️ Preparando resposta No-Free-Work com aditivo...';
+            showToast(label, 'info');
+            try {
+                const res = await fetch('/api/chat/closing-helper', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        conversation_id: activeConversationId,
+                        mode: mode,
+                        extra_detail: extraDetail,
+                        extra_price: extraPrice,
+                        extra_days: extraDays,
+                    })
+                }).then(r => r.json());
+                if (res.success && res.reply) {
+                    const inp = document.getElementById('chat-composer-input');
+                    if (inp) {
+                        inp.value = res.reply;
+                        inp.focus();
+                        chatDrafts[activeConversationId] = res.reply;
+                    }
+                    showToast(res.used_gemini ? '✨ Texto pronto no campo de resposta (Gemini)!' : '✨ Texto pronto no campo de resposta!', 'success');
+                } else {
+                    showToast(res.error || 'Não foi possível gerar sugestão.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        function highlightPricingStrategy(strategy) {
+            const cur = strategy || 'conquista';
+            document.querySelectorAll('.pricing-strat-btn').forEach(btn => {
+                btn.className = "pricing-strat-btn text-left p-3 rounded-xl border border-slate-800 bg-slate-950/70 hover:border-slate-600 transition space-y-1";
+            });
+            const active = document.getElementById('strat-btn-' + cur);
+            if (active) {
+                active.className = "pricing-strat-btn text-left p-3 rounded-xl border-2 border-emerald-500/80 bg-emerald-950/30 transition space-y-1 shadow";
+            }
+            window._activePricingStrategy = cur;
+        }
+
+        async function setPricingStrategy(strategy) {
+            try {
+                const res = await fetch('/api/pricing/strategy', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ strategy: strategy })
+                }).then(r => r.json());
+                if (res.success) {
+                    highlightPricingStrategy(res.pricing_strategy);
+                    showToast('💰 ' + res.message, 'success');
+                } else {
+                    showToast(res.error || 'Erro ao alterar estratégia.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro: ' + e.message, 'error');
+            }
+        }
+
+        function renderBreakdownRows(containerId, rows) {
+            const el = document.getElementById(containerId);
+            if (!el) return;
+            if (!rows || rows.length === 0) {
+                el.innerHTML = '<div class="text-slate-500 py-2">Sem dados suficientes ainda.</div>';
+                return;
+            }
+            el.innerHTML = rows.map(r => `
+                <div class="bg-slate-950/70 border border-slate-800/80 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="font-medium text-slate-200 truncate">${escapeHtml(r.label)}</div>
+                        <div class="text-[10px] text-slate-500">${r.sent} enviada(s) • ${r.replied} resposta(s) • médio R$ ${Number(r.avg_price || 0).toFixed(0)}</div>
+                    </div>
+                    <div class="text-right shrink-0">
+                        <div class="font-bold ${r.reply_rate >= 25 ? 'text-emerald-400' : (r.reply_rate > 0 ? 'text-sky-300' : 'text-slate-400')}">${Number(r.reply_rate || 0).toFixed(1)}%</div>
+                        <div class="text-[10px] text-slate-500">resp.</div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function fetchConversionAnalytics() {
+            try {
+                const rep = await fetch('/api/analytics/conversion').then(r => r.json());
+                const f = rep.funnel || {};
+                const b = rep.breakdowns || {};
+                const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+                setTxt('an-sent', f.proposals_sent ?? 0);
+                setTxt('an-avg-ticket', `Ticket médio: R$ ${Number(f.avg_ticket_sent || 0).toFixed(0)}`);
+                setTxt('an-replied', f.proposals_replied ?? 0);
+                setTxt('an-reply-rate', `Taxa de resposta: ${Number(f.reply_rate || 0).toFixed(1)}%`);
+                setTxt('an-accepted', f.proposals_accepted ?? 0);
+                setTxt('an-win-rate', `Taxa de fechamento: ${Number(f.win_rate || 0).toFixed(1)}%`);
+                setTxt('an-revenue', 'R$ ' + Number(f.total_revenue || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2}));
+                setTxt('an-approval-rate', `Aprovação Sniper: ${Number(f.approval_rate || 0).toFixed(1)}% (${f.projects_seen || 0} vistos)`);
+
+                const diagBox = document.getElementById('an-diagnosis-box');
+                if (diagBox && Array.isArray(rep.insights)) {
+                    diagBox.textContent = rep.insights.map(i => '- ' + i).join('\\n');
+                }
+                renderBreakdownRows('an-table-comp', b.by_competition);
+                renderBreakdownRows('an-table-style', b.by_style);
+                renderBreakdownRows('an-table-price', b.by_price_tier);
+                renderBreakdownRows('an-table-tags', [...(b.by_tag || []).slice(0, 4), ...(b.by_hour || []).slice(0, 2)]);
+            } catch (e) {
+                console.error("Erro ao carregar analytics:", e);
+            }
+        }
+
+        async function runConversionDiagnosis() {
+            const btn = document.getElementById('btn-analytics-diagnose');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Analisando...'; }
+            try {
+                const res = await fetch('/api/analytics/diagnose', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }).then(r => r.json());
+                const diagBox = document.getElementById('an-diagnosis-box');
+                const badge = document.getElementById('an-diag-badge');
+                if (diagBox && res.diagnosis) diagBox.textContent = res.diagnosis;
+                if (badge) badge.textContent = res.used_gemini ? '🤖 Diagnóstico Gemini IA' : '📊 Análise Estatística';
+                showToast('🤖 Diagnóstico de conversão atualizado!', 'success');
+            } catch (e) {
+                showToast('Erro ao gerar diagnóstico: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🤖 Gerar Diagnóstico IA'; }
             }
         }
 

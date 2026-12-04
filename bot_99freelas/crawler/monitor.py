@@ -379,8 +379,8 @@ class FreelasMonitor:
         except Exception:
             pass
 
-        # 4. Precificação e Geração de Proposta Contextualizada (com Gemini + Portfólio real)
-        pricing = self.pricing_calc.calculate(project)
+        # 4. Precificação Inteligente (IA + Estratégia) e Geração de Proposta Humanizada
+        pricing = self.pricing_calc.calculate(project, ai_analysis=eval_result.ai_analysis)
         tech_angle = (eval_result.ai_analysis or {}).get("technical_angle", "")
         proposal = self.proposal_gen.generate(project, pricing=pricing, technical_angle=tech_angle)
 
@@ -390,6 +390,9 @@ class FreelasMonitor:
             delivery_days=proposal.delivery_days,
             proposal_text=proposal.text,
             status="pending_approval",
+            style="equilibrada",
+            pricing_strategy=pricing.strategy,
+            pricing_rationale=pricing.pricing_rationale,
         )
 
         self.log(f"   💰 Preço Estratégico: R$ {proposal.price:.2f} (Prazo: {proposal.delivery_days} dias)")

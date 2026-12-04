@@ -199,6 +199,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
             self._send_json(my_proposals_tracker.get_tracked_proposals())
 
+        elif path == "/api/followups":
+            from bot_99freelas.chat.monitor import chat_monitor
+            cfg = db.get_search_config()
+            self._send_json({
+                "items": chat_monitor.get_stale_followups(),
+                "followup_hours": cfg.get("followup_hours", 24),
+            })
+
+        elif path == "/api/analytics/conversion":
+            from bot_99freelas.dashboard.analytics import analytics_service
+            self._send_json(analytics_service.build_report())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -434,7 +446,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     already_existed = True
                     prop_payload = existing_pend
                 else:
-                    pricing = PricingCalculator().calculate(proj_obj)
+                    pricing = PricingCalculator().calculate(proj_obj, ai_analysis=ev.ai_analysis)
                     tech_angle = (ev.ai_analysis or {}).get("technical_angle", "")
                     proposal = ProposalGenerator(use_ai=True).generate(
                         proj_obj,
@@ -450,6 +462,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         delivery_days=proposal.delivery_days,
                         proposal_text=proposal.text,
                         status="pending_approval",
+                        style=style,
+                        pricing_strategy=pricing.strategy,
+                        pricing_rationale=pricing.pricing_rationale,
                     )
                     prop_payload = {
                         "id": prop_id,
@@ -592,7 +607,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
 
-            pricing = PricingCalculator().calculate(proj_obj)
+            pricing = PricingCalculator().calculate(proj_obj, ai_analysis=pinfo.get("ai_analysis"))
             tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
             proposal = ProposalGenerator(use_ai=True).generate(
                 proj_obj,
@@ -607,6 +622,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 delivery_days=proposal.delivery_days,
                 proposal_text=proposal.text,
                 status="pending_approval",
+                style=style,
+                pricing_strategy=pricing.strategy,
+                pricing_rationale=pricing.pricing_rationale,
             )
             if pinfo.get("status") == "rejected":
                 db.update_project(project_id, {"status": "approved"})
@@ -701,7 +719,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 technical_angle=tech_angle,
                 custom_instruction=custom_instruction,
             )
-            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days)
+            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days, style=style)
             self._send_json({
                 "success": True,
                 "proposal_id": prop_id,
@@ -1102,6 +1120,89 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "items": my_proposals_tracker.get_tracked_proposals(),
                 "message": f"Sincronizado: {res['total']} proposta(s) em /my-proposals ({len(res['changes'])} mudança(s)).",
             })
+
+        elif parsed.path == "/api/pricing/strategy":
+            strategy = str(data.get("strategy", "") or "").strip().lower()
+            if strategy not in ("conquista", "equilibrado", "premium"):
+                self._send_json({"success": False, "error": "Estratégia inválida. Use: conquista, equilibrado ou premium."}, 400)
+                return
+            updated = db.save_search_config({"pricing_strategy": strategy})
+            labels = {
+                "conquista": "🎯 Conquista (Conta Nova -30%)",
+                "equilibrado": "⚖️ Equilibrado (-15%)",
+                "premium": "💎 Margem Cheia (Premium)",
+            }
+            monitor_controller.add_log(f"💰 Estratégia de precificação alterada para: {labels[strategy]}")
+            self._send_json({
+                "success": True,
+                "pricing_strategy": updated["pricing_strategy"],
+                "message": f"Estratégia alterada para {labels[strategy]}!",
+            })
+
+        elif parsed.path == "/api/followups/generate":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            ok, txt, used_gem = chat_monitor.generate_followup_for_conversation(conv_id)
+            self._send_json({
+                "success": ok,
+                "conversation_id": conv_id,
+                "text": txt if ok else "",
+                "used_gemini": used_gem,
+                "error": "" if ok else txt,
+            }, 200 if ok else 404)
+
+        elif parsed.path == "/api/followups/send":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            txt = str(data.get("text", "") or "").strip() or None
+            ok, msg = chat_monitor.send_followup(conv_id, text=txt)
+            self._send_json({
+                "success": ok,
+                "message": msg,
+                "error": "" if ok else msg,
+            }, 200 if ok else 400)
+
+        elif parsed.path == "/api/followups/dismiss":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            ok, msg = chat_monitor.dismiss_followup(conv_id)
+            self._send_json({"success": ok, "message": msg}, 200 if ok else 404)
+
+        elif parsed.path == "/api/chat/closing-helper":
+            from bot_99freelas.chat.monitor import chat_monitor
+            conv_id = str(data.get("conversation_id", "") or "").strip()
+            mode = str(data.get("mode", "mini_scope") or "mini_scope").strip().lower()
+            if mode not in ("mini_scope", "extra_scope"):
+                mode = "mini_scope"
+            extra_detail = str(data.get("extra_detail", "") or "").strip()
+            try:
+                extra_price = float(data["extra_price"]) if data.get("extra_price") not in (None, "") else None
+            except (TypeError, ValueError):
+                extra_price = None
+            try:
+                extra_days = int(data["extra_days"]) if data.get("extra_days") not in (None, "") else None
+            except (TypeError, ValueError):
+                extra_days = None
+            ok, reply, used_gem = chat_monitor.suggest_closing_helper(
+                conv_id,
+                mode=mode,
+                extra_detail=extra_detail,
+                extra_price=extra_price,
+                extra_days=extra_days,
+            )
+            self._send_json({
+                "success": ok,
+                "conversation_id": conv_id,
+                "mode": mode,
+                "reply": reply if ok else "",
+                "used_gemini": used_gem,
+                "error": "" if ok else reply,
+            }, 200 if ok else 404)
+
+        elif parsed.path == "/api/analytics/diagnose":
+            from bot_99freelas.dashboard.analytics import analytics_service
+            res = analytics_service.generate_diagnosis()
+            self._send_json(res)
 
         else:
             self.send_response(404)

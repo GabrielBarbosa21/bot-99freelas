@@ -267,6 +267,9 @@ class GeminiService:
             '  "score": float de 0 a 100,\n'
             '  "reason": "motivo conciso de 1 frase explicando a decisão",\n'
             '  "technical_angle": "melhor gancho técnico e qual case do portfólio citar para o cliente",\n'
+            '  "complexity": "simples" | "media" | "alta",\n'
+            '  "estimated_hours": float realista de horas (ex: 3.0, 8.0, 16.0),\n'
+            '  "suggested_delivery_days": int realista de dias úteis (ex: 1, 3, 5),\n'
             '  "risks": ["lista de riscos identificados"]\n'
             "}"
         )
@@ -446,6 +449,121 @@ class GeminiService:
             json_mode=False,
             timeout=25,
         )
+
+    def generate_followup(
+        self,
+        sender_name: str,
+        project_title: str,
+        last_message: str = "",
+        hours_silent: float = 24.0,
+        price: Optional[float] = None,
+    ) -> Optional[str]:
+        """Gera follow-up curto, leve e humano para reativar conversas paradas (Card 12.2)."""
+        if not self.is_configured():
+            return None
+
+        system_prompt = (
+            "Você é o próprio freelancer brasileiro mandando um follow-up rápido no chat do 99Freelas.\n"
+            "Regras obrigatórias:\n"
+            "1. Máximo 3 a 4 linhas curtas — tom leve, amigável, zero pressão e zero cara de cobrança.\n"
+            "2. Cite brevemente o tema do projeto para parecer genuíno.\n"
+            "3. Termine com uma pergunta super simples de responder ('Ainda precisa de ajuda com isso ou já conseguiu resolver?').\n"
+            "4. PROIBIDO clichês corporativos ou Markdown (**, *, ###)."
+        )
+        price_str = f"Valor da proposta enviada: R$ {price:.2f}\n" if price else ""
+        prompt = (
+            f"Cliente: {sender_name or 'Cliente'}\n"
+            f"Projeto: {project_title or 'Projeto no 99Freelas'}\n"
+            f"Tempo sem resposta: cerca de {int(max(1, hours_silent))} horas\n"
+            f"{price_str}"
+            f"Última mensagem no chat: {last_message or 'Proposta enviada aguardando retorno'}\n\n"
+            "Escreva a mensagem curta de follow-up pronta para enviar:"
+        )
+        return self.call_gemini(prompt=prompt, system_instruction=system_prompt, json_mode=False, timeout=18)
+
+    def generate_mini_scope(
+        self,
+        sender_name: str,
+        project_title: str,
+        conversation_snippet: str = "",
+        price: Optional[float] = None,
+        delivery_days: Optional[int] = None,
+    ) -> Optional[str]:
+        """Gera resumo limpo de escopo/entregáveis para acelerar fechamento no chat (Card 12.3)."""
+        if not self.is_configured():
+            return None
+
+        profile_block = self._get_profile_prompt_block()
+        system_prompt = (
+            "Você é o próprio freelancer fechando um projeto no chat do 99Freelas.\n"
+            + (f"Seu perfil:\n{profile_block}\n\n" if profile_block else "")
+            + "Escreva um Mini-Escopo de fechamento super claro, curto (6 a 10 linhas) e humano em português do Brasil:\n"
+            "1. Resuma em 3 traços simples (- item) o que está incluso na entrega.\n"
+            "2. Informe prazo, investimento (se fornecido) e 7 dias de suporte pra ajustes do combinado.\n"
+            "3. Deixe claro de forma leve que novas ideias futuras podem entrar como etapa 2 à parte.\n"
+            "4. Encerre convidando a aceitar a proposta no 99Freelas para iniciar imediatamente.\n"
+            "5. TEXTO PURO: proibido Markdown (**, *, ###, ```)."
+        )
+        parts = [
+            f"Cliente: {sender_name or 'Cliente'}",
+            f"Projeto: {project_title or 'Projeto no 99Freelas'}",
+        ]
+        if price:
+            parts.append(f"Valor combinado: R$ {price:.2f}")
+        if delivery_days:
+            parts.append(f"Prazo estimado: {delivery_days} dia(s) úteis")
+        if conversation_snippet:
+            parts.append(f"Contexto recente da conversa:\n{conversation_snippet[:700]}")
+        parts.append("\nEscreva o mini-escopo pronto para enviar no chat:")
+        return self.call_gemini(prompt="\n".join(parts), system_instruction=system_prompt, json_mode=False, timeout=20)
+
+    def generate_scope_change_order(
+        self,
+        sender_name: str,
+        project_title: str,
+        extra_request: str,
+        extra_price: Optional[float] = None,
+        extra_days: Optional[int] = None,
+    ) -> Optional[str]:
+        """Gera resposta simpática de proteção de escopo (No-Free-Work) com aditivo opcional (Card 12.3)."""
+        if not self.is_configured():
+            return None
+
+        system_prompt = (
+            "Você é um freelancer brasileiro respondendo a um cliente no chat do 99Freelas que pediu uma funcionalidade ou alteração extra fora do escopo inicial.\n"
+            "Princípio No-Free-Work com simpatia e firmeza:\n"
+            "1. Acolha a ideia positivamente (mostre que dá pra fazer tranquilamente).\n"
+            "2. Explique de forma leve e transparente que esse item fica fora do escopo inicial combinado, mas pode ser adicionado como Etapa 2 / aditivo separado.\n"
+            "3. Se houver valor/prazo extra informados, apresente claramente sem rodeios.\n"
+            "4. Ofereça as duas opções: seguir primeiro com o combinado agora ou já incluir esse adicional.\n"
+            "5. Máximo 5 a 7 linhas em português natural, TEXTO PURO sem Markdown."
+        )
+        parts = [
+            f"Cliente: {sender_name or 'Cliente'}",
+            f"Projeto: {project_title or 'Projeto no 99Freelas'}",
+            f"Pedido extra do cliente: {extra_request or 'Funcionalidade adicional fora do escopo inicial'}",
+        ]
+        if extra_price:
+            parts.append(f"Valor sugerido para o adicional: R$ {extra_price:.2f}")
+        if extra_days:
+            parts.append(f"Prazo adicional estimado: +{extra_days} dia(s) úteis")
+        parts.append("\nEscreva a resposta educada e clara pronta para enviar no chat:")
+        return self.call_gemini(prompt="\n".join(parts), system_instruction=system_prompt, json_mode=False, timeout=20)
+
+    def generate_conversion_diagnosis(self, analytics_summary: Dict[str, Any]) -> Optional[str]:
+        """Analisa o funil real e gera recomendações práticas para aumentar respostas e fechamentos (Card 12.4)."""
+        if not self.is_configured():
+            return None
+
+        system_prompt = (
+            "Você é um consultor especialista em vendas freelance no 99Freelas analisando métricas reais de conversão.\n"
+            "Com base nos números JSON abaixo, escreva um diagnóstico direto em português do Brasil com 4 a 5 pontos práticos (usando '- item', sem Markdown ** ou ###):\n"
+            "- O que está funcionando melhor até agora\n"
+            "- Onde está o principal gargalo do funil\n"
+            "- 2 ações concretas para aplicar já hoje (estilo de proposta, faixa de concorrência, preço ou follow-up)."
+        )
+        prompt = f"Dados reais de conversão do bot:\n{json.dumps(analytics_summary, ensure_ascii=False, indent=2)}"
+        return self.call_gemini(prompt=prompt, system_instruction=system_prompt, json_mode=False, timeout=20)
 
 
 gemini_service = GeminiService()

@@ -277,6 +277,11 @@ class TelegramNotifier:
                     {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
                 ],
                 [
+                    {"text": "🔁 Follow-ups", "callback_data": "cmd:followup"},
+                    {"text": "📊 Conversão", "callback_data": "cmd:conversao"},
+                    {"text": "💰 Estratégia", "callback_data": "cmd:estrategia"},
+                ],
+                [
                     {"text": "🎯 Filtros", "callback_data": "cmd:filtros"},
                     {"text": "🖥️ Logs", "callback_data": "cmd:logs"},
                     {"text": "⚙️ Modo", "callback_data": "cmd:modo"},
@@ -774,6 +779,10 @@ class TelegramNotifier:
                 {"text": "✨ Sugerir Resposta IA", "callback_data": f"chat_regen:{conv_id}:{back_page}"},
                 {"text": "🔄 Atualizar", "callback_data": f"chatview:{conv_id}:{back_page}"},
             ])
+        kb_rows.append([
+            {"text": "📋 Mini-Escopo", "callback_data": f"chat_close:{conv_id}:mini_scope:{back_page}"},
+            {"text": "🛡️ Orçar Extra", "callback_data": f"chat_close:{conv_id}:extra_scope:{back_page}"},
+        ])
         nav_row = [
             {"text": "🔄 Atualizar", "callback_data": f"chatview:{conv_id}:{back_page}"} if suggested else {"text": "🔗 Abrir 99F", "url": chat_url},
             {"text": "◀ Conversas", "callback_data": f"chatpage:{back_page}"},
@@ -848,6 +857,130 @@ class TelegramNotifier:
             ]
         }
         return text, kb
+
+    def _build_estrategia_response(self) -> tuple[str, Dict[str, Any]]:
+        """Exibe e permite alternar a estratégia de precificação (Card 12.1)."""
+        cur = str(db.get_search_config().get("pricing_strategy", "conquista")).lower()
+        labels = {
+            "conquista": "🎯 Conquista (Conta Nova • -30%)",
+            "equilibrado": "⚖️ Equilibrado (-15%)",
+            "premium": "💎 Margem Cheia (Premium • 0%)",
+        }
+        text = (
+            "💰 <b>ESTRATÉGIA DE PRECIFICAÇÃO IA</b>\n\n"
+            f"• Modo ativo: <b>{labels.get(cur, cur)}</b>\n\n"
+            "• <b>🎯 Conquista:</b> preços de entrada e prazos ágeis para fechar as primeiras 5⭐.\n"
+            "• <b>⚖️ Equilibrado:</b> competitividade + boa margem.\n"
+            "• <b>💎 Premium:</b> valor cheio de mercado para maior ticket."
+        )
+        kb = {
+            "inline_keyboard": [
+                [{"text": ("✅ 🎯 Conquista (-30%)" if cur == "conquista" else "🎯 Conquista (-30%)"), "callback_data": "strat:conquista"}],
+                [{"text": ("✅ ⚖️ Equilibrado (-15%)" if cur == "equilibrado" else "⚖️ Equilibrado (-15%)"), "callback_data": "strat:equilibrado"}],
+                [{"text": ("✅ 💎 Margem Cheia" if cur == "premium" else "💎 Margem Cheia"), "callback_data": "strat:premium"}],
+                [{"text": "🏠 Menu", "callback_data": "cmd:menu"}],
+            ]
+        }
+        return text, kb
+
+    def _build_followup_response(self, index: int = 0) -> tuple[str, Dict[str, Any]]:
+        """Lista conversas paradas há >= 24h uma por vez para envio de follow-up com 1 toque (Card 12.2)."""
+        from bot_99freelas.chat.monitor import chat_monitor
+        items = chat_monitor.get_stale_followups()
+        hours_cfg = db.get_search_config().get("followup_hours", 24)
+        if not items:
+            return (
+                f"🔁 <b>Radar de Follow-up limpo!</b>\nNenhuma conversa parada há ≥ {hours_cfg}h aguardando retorno no momento.",
+                {
+                    "inline_keyboard": [[
+                        {"text": "💬 Conversas 99F", "callback_data": "cmd:chat"},
+                        {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                    ]]
+                },
+            )
+        total = len(items)
+        idx = max(0, min(index, total - 1))
+        it = items[idx]
+        cid = it["conversation_id"]
+        draft = (it.get("followup_draft") or "").strip()
+        prio_ic = "🔥" if it.get("priority") == "alta" else "🕒"
+        text = (
+            f"🔁 <b>RADAR DE FOLLOW-UP</b> <i>({idx + 1}/{total})</i>\n\n"
+            f"👤 <b>{_esc(it['sender_name'])}</b> | {prio_ic} parado há <b>{it['hours_silent']:.0f}h</b>\n"
+            f"📌 {_esc(it['project_title'])}\n"
+            + (f"💰 Oferta: R$ {it['price']:.2f}\n" if it.get("price") else "")
+            + f"💬 Última: <i>{_esc((it.get('last_text') or '')[:180])}</i>\n"
+            + (f"\n💡 <b>Follow-up pronto:</b>\n<pre>{_esc(draft[:700])}</pre>" if draft else "\n<i>Toque em ✨ Gerar Follow-up IA para preparar uma mensagem curta.</i>")
+        )
+        kb_rows: List[List[Dict[str, Any]]] = []
+        if draft:
+            kb_rows.append([
+                {"text": "📤 Enviar Follow-up", "callback_data": f"fu:send:{cid}"},
+                {"text": "✨ Reescrever", "callback_data": f"fu:gen:{cid}:{idx}"},
+            ])
+        else:
+            kb_rows.append([
+                {"text": "✨ Gerar Follow-up IA", "callback_data": f"fu:gen:{cid}:{idx}"},
+                {"text": "📤 Gerar & Enviar", "callback_data": f"fu:send:{cid}"},
+            ])
+        kb_rows.append([
+            {"text": "🔕 Ignorar", "callback_data": f"fu:dismiss:{cid}:{idx}"},
+            {"text": "💬 Abrir Conversa", "callback_data": f"chatview:{cid}:0"},
+        ])
+        if total > 1:
+            prev_i = (idx - 1) % total
+            next_i = (idx + 1) % total
+            kb_rows.append([
+                {"text": "◀ Anterior", "callback_data": f"fu:view:{prev_i}"},
+                {"text": f"{idx + 1}/{total}", "callback_data": "noop"},
+                {"text": "Próxima ▶", "callback_data": f"fu:view:{next_i}"},
+            ])
+        kb_rows.append([{"text": "🏠 Menu", "callback_data": "cmd:menu"}])
+        return text, {"inline_keyboard": kb_rows}
+
+    def _build_conversao_response(self, with_diagnosis: bool = False) -> tuple[str, Dict[str, Any]]:
+        """Exibe funil real de conversão e diagnóstico IA no Telegram (Card 12.4)."""
+        from bot_99freelas.dashboard.analytics import analytics_service
+        if with_diagnosis:
+            diag_res = analytics_service.generate_diagnosis()
+            rep = diag_res["report"]
+            diag_txt = diag_res["diagnosis"]
+        else:
+            rep = analytics_service.build_report()
+            diag_txt = ""
+        f = rep["funnel"]
+        b = rep["breakdowns"]
+        lines = [
+            "📊 <b>ANALYTICS DE CONVERSÃO (FUNIL REAL)</b>\n",
+            f"• Projetos vistos: <b>{f['projects_seen']}</b> ({f['approval_rate']}% aprovados)",
+            f"• Propostas enviadas: <b>{f['proposals_sent']}</b> (ticket médio R$ {f['avg_ticket_sent']:.0f})",
+            f"• Respostas no chat: <b>{f['proposals_replied']}</b> (<b>{f['reply_rate']}%</b>)",
+            f"• Contratos fechados: <b>{f['proposals_accepted']}</b> (<b>{f['win_rate']}%</b> | R$ {f['total_revenue']:.2f})\n",
+        ]
+        if b["by_competition"]:
+            top_c = b["by_competition"][0]
+            lines.append(f"🏆 Melhor concorrência: <b>{_esc(top_c['label'])}</b> ({top_c['reply_rate']}% resp.)")
+        if b["by_style"]:
+            top_s = b["by_style"][0]
+            lines.append(f"✍️ Melhor estilo: <b>{_esc(top_s['label'])}</b> ({top_s['reply_rate']}% resp.)")
+        if diag_txt:
+            lines.append(f"\n🤖 <b>Diagnóstico IA:</b>\n{_esc(diag_txt[:1100])}")
+        else:
+            for ins in rep["insights"][:3]:
+                lines.append(f"• {_esc(ins)}")
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🤖 Diagnóstico IA", "callback_data": "conv:diag"},
+                    {"text": "🔄 Atualizar", "callback_data": "cmd:conversao"},
+                ],
+                [
+                    {"text": "💰 Estratégia", "callback_data": "cmd:estrategia"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        return "\n".join(lines), kb
 
     def _build_modo_response(self) -> tuple[str, Dict[str, Any]]:
         is_dry = settings.PROPOSAL_DRY_RUN
@@ -1022,6 +1155,21 @@ class TelegramNotifier:
             self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "command": "filtros"}
 
+        if cmd in ("/estrategia", "/estratégia", "estrategia"):
+            text, kb = self._build_estrategia_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "estrategia"}
+
+        if cmd in ("/followup", "/followups", "followup"):
+            text, kb = self._build_followup_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "followup"}
+
+        if cmd in ("/conversao", "/conversão", "/analytics", "conversao"):
+            text, kb = self._build_conversao_response()
+            self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "command": "conversao"}
+
         if cmd in ("/preco", "/preço"):
             if len(parts) < 3 or not parts[1].isdigit():
                 self.send_message_sync("⚠️ Use: <code>/preco &lt;id_proposta&gt; &lt;valor&gt;</code> (ex.: <code>/preco 2 250</code>)", chat_id=chat_id, force=True)
@@ -1105,7 +1253,7 @@ class TelegramNotifier:
                 p_text = existing_pend.get("proposal_text") or ""
                 used_gem = False
             else:
-                pricing = PricingCalculator().calculate(proj_obj)
+                pricing = PricingCalculator().calculate(proj_obj, ai_analysis=ev.ai_analysis)
                 tech_angle = (ev.ai_analysis or {}).get("technical_angle", "")
                 proposal = ProposalGenerator(use_ai=True).generate(
                     proj_obj, pricing=pricing, use_ai=True, technical_angle=tech_angle
@@ -1116,6 +1264,9 @@ class TelegramNotifier:
                     delivery_days=proposal.delivery_days,
                     proposal_text=proposal.text,
                     status="pending_approval",
+                    style="equilibrada",
+                    pricing_strategy=pricing.strategy,
+                    pricing_rationale=pricing.pricing_rationale,
                 )
                 p_price, p_days, p_text, used_gem = proposal.price, proposal.delivery_days, proposal.text, proposal.used_gemini
 
@@ -1258,7 +1409,8 @@ class TelegramNotifier:
             "• /fila — Propostas aguardando aprovação\n"
             "• /preco &lt;id&gt; &lt;valor&gt; ou /prazo &lt;id&gt; &lt;dias&gt;\n"
             "• /propostas — Acompanhar propostas enviadas\n"
-            "• /chat — Conversas reais com clientes\n"
+            "• /chat, /followup — Conversas e follow-ups 24h/48h\n"
+            "• /conversao, /estrategia — Funil real e modo de preço\n"
             "• /filtros, /status, /logs, /resumo, /modo"
         )
         self.send_message_sync(help_text, chat_id=chat_id, reply_markup=self.main_menu_keyboard(), force=True)
@@ -1377,6 +1529,9 @@ class TelegramNotifier:
                     "chat": self._build_chat_response,
                     "propostas": self._build_propostas_response,
                     "filtros": self._build_filtros_response,
+                    "estrategia": self._build_estrategia_response,
+                    "followup": self._build_followup_response,
+                    "conversao": self._build_conversao_response,
                     "logs": self._build_logs_response,
                     "resumo": self._build_resumo_response,
                     "modo": self._build_modo_response,
@@ -1487,7 +1642,7 @@ class TelegramNotifier:
             regen = ProposalGenerator(use_ai=True).generate(
                 proj_obj, pricing=est, use_ai=True, style=style, technical_angle=tech_angle
             )
-            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days)
+            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days, style=style)
             pending = db.get_pending_proposals()
             fila_idx = next((i for i, x in enumerate(pending) if x.get("id") == prop_id), None)
             new_msg = self.format_proposal_message(
@@ -1611,7 +1766,7 @@ class TelegramNotifier:
                         pass
                 from bot_99freelas.pricing.calculator import PricingCalculator
                 from bot_99freelas.proposals.generator import ProposalGenerator
-                pricing = PricingCalculator().calculate(proj_obj)
+                pricing = PricingCalculator().calculate(proj_obj, ai_analysis=pinfo.get("ai_analysis"))
                 tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
                 proposal = ProposalGenerator(use_ai=True).generate(
                     proj_obj, pricing=pricing, use_ai=True, technical_angle=tech_angle
@@ -1622,6 +1777,9 @@ class TelegramNotifier:
                     delivery_days=proposal.delivery_days,
                     proposal_text=proposal.text,
                     status="pending_approval",
+                    style="equilibrada",
+                    pricing_strategy=pricing.strategy,
+                    pricing_rationale=pricing.pricing_rationale,
                 )
                 p_price, p_days, p_text, used_gem = proposal.price, proposal.delivery_days, proposal.text, proposal.used_gemini
             msg = self.format_proposal_message(
@@ -1754,6 +1912,102 @@ class TelegramNotifier:
             else:
                 self.send_message_sync(res_text, chat_id=chat_id, reply_markup=after_kb, force=True)
             return {"ok": True, "action": "chat_send", "sent": ok}
+
+        # Alternar estratégia de precificação (Card 12.1)
+        if data.startswith("strat:"):
+            strat = data.split(":", 1)[1].strip().lower()
+            if strat in ("conquista", "equilibrado", "premium"):
+                db.save_search_config({"pricing_strategy": strat})
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Estratégia alterada para {strat}!")
+                text, kb = self._build_estrategia_response()
+                if msg_id:
+                    self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+                else:
+                    self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+                return {"ok": True, "action": "strategy", "pricing_strategy": strat}
+
+        # Diagnóstico IA de conversão (Card 12.4)
+        if data == "conv:diag":
+            if cq_id:
+                self.answer_callback_query(cq_id, "🤖 Gerando diagnóstico de conversão...")
+            text, kb = self._build_conversao_response(with_diagnosis=True)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "action": "conv_diag"}
+
+        # Radar de Follow-up 24h/48h (Card 12.2)
+        if data.startswith("fu:"):
+            parts_fu = data.split(":")
+            act = parts_fu[1] if len(parts_fu) > 1 else ""
+            from bot_99freelas.chat.monitor import chat_monitor
+            if act == "view":
+                idx = int(parts_fu[2]) if len(parts_fu) > 2 and parts_fu[2].isdigit() else 0
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Follow-up {idx + 1}")
+                text, kb = self._build_followup_response(index=idx)
+                if msg_id:
+                    self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+                else:
+                    self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+                return {"ok": True, "action": "fu_view", "index": idx}
+            if act == "gen" and len(parts_fu) >= 3:
+                cid = parts_fu[2]
+                idx = int(parts_fu[3]) if len(parts_fu) > 3 and parts_fu[3].isdigit() else 0
+                if cq_id:
+                    self.answer_callback_query(cq_id, "✨ Gerando follow-up humano...")
+                chat_monitor.generate_followup_for_conversation(cid)
+                text, kb = self._build_followup_response(index=idx)
+                if msg_id:
+                    self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+                else:
+                    self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+                return {"ok": True, "action": "fu_gen", "conversation_id": cid}
+            if act == "send" and len(parts_fu) >= 3:
+                cid = parts_fu[2]
+                ok, msg = chat_monitor.send_followup(cid)
+                if cq_id:
+                    self.answer_callback_query(cq_id, "Follow-up enviado!" if ok else "Falha ao enviar", show_alert=not ok)
+                res_txt = f"{'📤' if ok else '❌'} <b>Follow-up #{_esc(cid)}</b>\n{_esc(msg)}"
+                kb = {"inline_keyboard": [[{"text": "🔁 Próximo Follow-up", "callback_data": "cmd:followup"}, {"text": "🏠 Menu", "callback_data": "cmd:menu"}]]}
+                if msg_id and ok:
+                    self.edit_message_text(chat_id, msg_id, res_txt, reply_markup=kb)
+                else:
+                    self.send_message_sync(res_txt, chat_id=chat_id, reply_markup=kb, force=True)
+                return {"ok": True, "action": "fu_send", "sent": ok}
+            if act == "dismiss" and len(parts_fu) >= 3:
+                cid = parts_fu[2]
+                chat_monitor.dismiss_followup(cid)
+                if cq_id:
+                    self.answer_callback_query(cq_id, "🔕 Follow-up dispensado.")
+                text, kb = self._build_followup_response(index=0)
+                if msg_id:
+                    self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+                else:
+                    self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+                return {"ok": True, "action": "fu_dismiss", "conversation_id": cid}
+
+        # Assistente de Fechamento no Chat: Mini-Escopo / Orçar Extra (Card 12.3)
+        if data.startswith("chat_close:"):
+            parts_cc = data.split(":")
+            conv_id = parts_cc[1].strip()
+            mode = parts_cc[2].strip() if len(parts_cc) > 2 else "mini_scope"
+            back_page = int(parts_cc[3]) if len(parts_cc) > 3 and parts_cc[3].isdigit() else 0
+            if cq_id:
+                self.answer_callback_query(cq_id, "📋 Preparando Mini-Escopo..." if mode == "mini_scope" else "🛡️ Preparando Orçamento Extra...")
+            from bot_99freelas.chat.monitor import chat_monitor
+            ok, reply, used_gemini = chat_monitor.suggest_closing_helper(conv_id, mode=mode)
+            if not ok:
+                self.send_message_sync(f"❌ {_esc(reply)}", chat_id=chat_id, force=True)
+                return {"ok": False, "action": "chat_close"}
+            text, kb = self._build_chat_detail_response(conv_id, back_page=back_page)
+            if msg_id:
+                self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
+            else:
+                self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
+            return {"ok": True, "action": "chat_close", "mode": mode, "used_gemini": used_gemini}
 
         # Gerar / reescrever sugestão de resposta com Gemini para conversa (edita in-place)
         if data.startswith("chat_regen:"):

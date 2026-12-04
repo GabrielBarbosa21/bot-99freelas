@@ -440,5 +440,254 @@ class ChatMonitor:
             self.last_conversation["replied_at"] = datetime.now().isoformat()
         return True, f"Mensagem despachada com sucesso para '{target_name}' no 99Freelas!"
 
+    # --- Fase 12: Radar de Follow-up 24h/48h (Card 12.2) ---
+
+    def _find_proposal_meta_for_conv(self, conv: Dict[str, Any]) -> Tuple[Optional[float], Optional[int]]:
+        """Tenta localizar valor e prazo da proposta associada a uma conversa."""
+        cid = str(conv.get("conversation_id") or "")
+        title_low = (conv.get("project_title") or "").strip().lower()
+        for item in db._data.get("tracked_my_proposals", {}).values():
+            if cid and str(item.get("conversation_id") or "") == cid:
+                val = float(item.get("offer_value") or 0) or None
+                return val, None
+            if title_low and (item.get("project_title") or "").strip().lower() == title_low:
+                val = float(item.get("offer_value") or 0) or None
+                return val, None
+        projects = db._data.get("projects", {})
+        for p in reversed(db._data.get("proposals", [])):
+            proj = projects.get(str(p.get("project_id")), {})
+            if title_low and (proj.get("title") or "").strip().lower() == title_low:
+                return float(p.get("price") or 0) or None, int(p.get("delivery_days") or 0) or None
+        return None, None
+
+    def get_stale_followups(self, min_hours: Optional[float] = None) -> List[Dict[str, Any]]:
+        """Lista conversas paradas há >= min_hours (padrão 24h) prontas para follow-up sem spam (Card 12.2)."""
+        threshold_h = float(
+            min_hours
+            if min_hours is not None
+            else db.get_search_config().get("followup_hours", 24)
+        )
+        now_dt = datetime.now()
+        now_ts = now_dt.timestamp()
+        results: List[Dict[str, Any]] = []
+
+        convs = db._data.get("chat_conversations", {})
+        for cid, conv in convs.items():
+            # Calcula última atividade real
+            last_ts = 0.0
+            ts_ms = int(conv.get("timestamp_ms") or 0)
+            if ts_ms > 0:
+                last_ts = ts_ms / 1000.0
+            else:
+                for dt_field in ("replied_at", "received_at", "updated_at"):
+                    raw_dt = conv.get(dt_field)
+                    if raw_dt:
+                        try:
+                            last_ts = max(last_ts, datetime.fromisoformat(str(raw_dt)).timestamp())
+                        except Exception:
+                            pass
+            if last_ts <= 0:
+                continue
+
+            hours_silent = (now_ts - last_ts) / 3600.0
+            if hours_silent < threshold_h:
+                continue
+
+            # Ignora se o usuário dispensou após a última atividade
+            dismissed_raw = conv.get("followup_dismissed_at")
+            if dismissed_raw:
+                try:
+                    if datetime.fromisoformat(str(dismissed_raw)).timestamp() >= last_ts:
+                        continue
+                except Exception:
+                    pass
+
+            # Cooldown anti-spam: não sugerir novo follow-up se já enviamos um dentro da janela
+            last_fu_raw = conv.get("last_followup_sent_at")
+            if last_fu_raw:
+                try:
+                    if (now_ts - datetime.fromisoformat(str(last_fu_raw)).timestamp()) < (threshold_h * 3600.0):
+                        continue
+                except Exception:
+                    pass
+
+            price_val, days_val = self._find_proposal_meta_for_conv(conv)
+            priority = "alta" if hours_silent <= 72.0 else "media"
+            results.append({
+                "conversation_id": str(cid),
+                "sender_name": conv.get("sender_name") or "Cliente",
+                "project_title": conv.get("project_title") or "Projeto 99Freelas",
+                "last_text": conv.get("last_text") or "",
+                "sent_by_me": bool(conv.get("sent_by_me")),
+                "hours_silent": round(hours_silent, 1),
+                "priority": priority,
+                "chat_url": conv.get("chat_url") or f"https://www.99freelas.com.br/talk/{cid}",
+                "followup_draft": conv.get("followup_draft") or "",
+                "followup_count": int(conv.get("followup_count") or 0),
+                "price": price_val,
+                "delivery_days": days_val,
+            })
+
+        # Prioriza janela quente (24h-72h) e mais recentes primeiro
+        results.sort(key=lambda x: (0 if x["priority"] == "alta" else 1, x["hours_silent"]))
+        return results
+
+    def generate_followup_for_conversation(self, conversation_id: str) -> Tuple[bool, str, bool]:
+        """Gera follow-up curto e humano com Gemini (ou fallback natural) e salva como rascunho."""
+        cid = str(conversation_id).strip()
+        conv = db._data.get("chat_conversations", {}).get(cid)
+        if not conv:
+            return False, f"Conversa #{cid} não encontrada.", False
+
+        sender = conv.get("sender_name") or "Cliente"
+        proj_title = conv.get("project_title") or "seu projeto"
+        last_txt = conv.get("last_text") or ""
+        ts_ms = int(conv.get("timestamp_ms") or 0)
+        hours_silent = ((datetime.now().timestamp() - (ts_ms / 1000.0)) / 3600.0) if ts_ms > 0 else 24.0
+        price_val, _ = self._find_proposal_meta_for_conv(conv)
+
+        used_gemini = False
+        reply = ""
+        try:
+            from bot_99freelas.intelligence.gemini import gemini_service
+            from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+            if gemini_service.is_configured():
+                ai_fu = gemini_service.generate_followup(
+                    sender_name=sender,
+                    project_title=proj_title,
+                    last_message=last_txt,
+                    hours_silent=hours_silent,
+                    price=price_val,
+                )
+                if ai_fu and len(ai_fu.strip()) >= 15:
+                    reply = strip_markdown_for_99freelas(ai_fu)
+                    used_gemini = True
+        except Exception as e:
+            logger.debug(f"Fallback follow-up determinístico: {e}")
+
+        if not reply:
+            first_name = sender.split()[0] if sender and sender != "Cliente" else ""
+            greet = f"Oi {first_name}, tudo bem?" if first_name else "Oi, tudo bem?"
+            reply = (
+                f"{greet} Passando rapidinho pra saber se você ainda precisa de ajuda em \"{proj_title}\" "
+                f"ou se ficou alguma dúvida sobre como podemos fazer. Se quiser retomar, sigo disponível por aqui!"
+            )
+
+        self._save_conversation_state(cid, {"followup_draft": reply})
+        return True, reply, used_gemini
+
+    def send_followup(self, conversation_id: str, text: Optional[str] = None) -> Tuple[bool, str]:
+        """Envia o follow-up no chat do 99Freelas e registra cooldown anti-spam."""
+        cid = str(conversation_id).strip()
+        conv = db._data.get("chat_conversations", {}).get(cid)
+        if not conv:
+            return False, f"Conversa #{cid} não encontrada."
+        body = (text or conv.get("followup_draft") or "").strip()
+        if not body:
+            ok_g, gen_txt, _ = self.generate_followup_for_conversation(cid)
+            if not ok_g:
+                return False, gen_txt
+            body = gen_txt
+        ok, msg = self.send_reply_to_freelas(body, conversation_id=cid)
+        if ok:
+            self._save_conversation_state(cid, {
+                "last_followup_sent_at": datetime.now().isoformat(),
+                "followup_draft": "",
+                "followup_count": int(conv.get("followup_count") or 0) + 1,
+                "timestamp_ms": int(datetime.now().timestamp() * 1000),
+            })
+        return ok, msg
+
+    def dismiss_followup(self, conversation_id: str) -> Tuple[bool, str]:
+        """Dispensa sugestão de follow-up para esta conversa até haver nova atividade."""
+        cid = str(conversation_id).strip()
+        if cid not in db._data.get("chat_conversations", {}):
+            return False, f"Conversa #{cid} não encontrada."
+        self._save_conversation_state(cid, {
+            "followup_dismissed_at": datetime.now().isoformat(),
+            "followup_draft": "",
+        })
+        return True, f"Follow-up dispensado para conversa #{cid}."
+
+    # --- Fase 12: Assistente de Fechamento no Chat (Card 12.3) ---
+
+    def suggest_closing_helper(
+        self,
+        conversation_id: str,
+        mode: str = "mini_scope",
+        extra_detail: str = "",
+        extra_price: Optional[float] = None,
+        extra_days: Optional[int] = None,
+    ) -> Tuple[bool, str, bool]:
+        """Gera Mini-Escopo de fechamento ou resposta de Aditivo/No-Free-Work para o chat (Card 12.3)."""
+        cid = str(conversation_id).strip()
+        conv = db._data.get("chat_conversations", {}).get(cid)
+        if not conv:
+            return False, f"Conversa #{cid} não encontrada.", False
+
+        sender = conv.get("sender_name") or "Cliente"
+        first_name = sender.split()[0] if sender and sender != "Cliente" else ""
+        greet = f"Oi {first_name}!" if first_name else "Perfeito!"
+        proj_title = conv.get("project_title") or "Projeto 99Freelas"
+        price_val, days_val = self._find_proposal_meta_for_conv(conv)
+        snippet = conv.get("last_text") or ""
+
+        used_gemini = False
+        reply = ""
+        try:
+            from bot_99freelas.intelligence.gemini import gemini_service
+            from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+            if gemini_service.is_configured():
+                if mode == "extra_scope":
+                    ai_txt = gemini_service.generate_scope_change_order(
+                        sender_name=sender,
+                        project_title=proj_title,
+                        extra_request=extra_detail or snippet,
+                        extra_price=extra_price,
+                        extra_days=extra_days,
+                    )
+                else:
+                    ai_txt = gemini_service.generate_mini_scope(
+                        sender_name=sender,
+                        project_title=proj_title,
+                        conversation_snippet=snippet,
+                        price=price_val,
+                        delivery_days=days_val,
+                    )
+                if ai_txt and len(ai_txt.strip()) >= 20:
+                    reply = strip_markdown_for_99freelas(ai_txt)
+                    used_gemini = True
+        except Exception as e:
+            logger.debug(f"Fallback assistente de fechamento: {e}")
+
+        if not reply:
+            if mode == "extra_scope":
+                price_part = f" por um adicional de R$ {extra_price:.2f}" if extra_price else " com um valor adicional enxuto"
+                days_part = f" (+{extra_days} dia(s) úteis)" if extra_days else ""
+                item_desc = extra_detail.strip() if extra_detail.strip() else "esse recurso extra"
+                reply = (
+                    f"{greet} Adorei a ideia de incluir {item_desc} — dá pra fazer tranquilamente!\n\n"
+                    f"Como esse ponto não estava no escopo inicial combinado, posso adicionar como Etapa 2{price_part}{days_part}, "
+                    f"mantendo o escopo principal intacto.\n\n"
+                    f"Você prefere fecharmos primeiro o combinado agora ou já quer que eu inclua esse adicional?"
+                )
+            else:
+                val_str = f"R$ {price_val:.2f}" if price_val else "o valor da proposta enviada"
+                prazo_str = f"{days_val} dia(s) úteis" if days_val else "o prazo combinado"
+                reply = (
+                    f"{greet} Pra deixar tudo bem claro e fácil pra começarmos em \"{proj_title}\", o escopo fica assim:\n"
+                    f"- Implementação completa do que alinhamos aqui no chat\n"
+                    f"- Testes práticos e entrega pronta pra uso com código limpo\n"
+                    f"- 7 dias de suporte pós-entrega pra ajustes do combinado\n\n"
+                    f"Investimento: {val_str} | Prazo: {prazo_str}. Se surgir alguma função extra no futuro, combinamos à parte sem problema.\n\n"
+                    f"Pode aceitar a proposta aqui pelo 99Freelas que já inicio hoje mesmo!"
+                )
+
+        self._save_conversation_state(cid, {
+            "suggested_reply": reply,
+            "used_gemini": used_gemini,
+        })
+        return True, reply, used_gemini
+
 
 chat_monitor = ChatMonitor()

@@ -212,11 +212,15 @@ class Database:
         delivery_days: int,
         proposal_text: str,
         status: str = "draft",
+        style: str = "equilibrada",
+        pricing_strategy: str = "",
+        pricing_rationale: str = "",
     ) -> int:
-        """Grava uma proposta gerada para o projeto."""
+        """Grava uma proposta gerada para o projeto com metadados de estilo e estratégia (Card 12.1 & 12.4)."""
         proposals = self._data.setdefault("proposals", [])
         prop_id = len(proposals) + 1
         proj_info = self._data.get("projects", {}).get(str(project_id), {})
+        active_strategy = pricing_strategy or str(self.get_search_config().get("pricing_strategy", "conquista"))
         proposals.append({
             "id": prop_id,
             "project_id": project_id,
@@ -224,6 +228,9 @@ class Database:
             "delivery_days": max(1, int(delivery_days or 1)),
             "proposal_text": proposal_text,
             "status": status,
+            "style": style or "equilibrada",
+            "pricing_strategy": active_strategy,
+            "pricing_rationale": pricing_rationale or "",
             "initial_proposals_count": int(proj_info.get("proposals_count") or 0),
             "created_at": datetime.now().isoformat(),
         })
@@ -371,8 +378,9 @@ class Database:
         new_text: str,
         price: Optional[float] = None,
         delivery_days: Optional[int] = None,
+        style: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Atualiza o texto, preço e/ou prazo de uma proposta pendente (Card 11.3)."""
+        """Atualiza o texto, preço, prazo e/ou estilo de uma proposta pendente (Card 11.3 & 12.4)."""
         proposals = self._data.get("proposals", [])
         for p in proposals:
             if p.get("id") == prop_id:
@@ -384,6 +392,8 @@ class Database:
                         p["delivery_days"] = max(1, min(180, int(delivery_days)))
                     except (TypeError, ValueError):
                         pass
+                if style:
+                    p["style"] = str(style).strip().lower()
                 p["updated_at"] = datetime.now().isoformat()
                 self._save()
                 return True, f"Proposta #{prop_id} salva com sucesso."
@@ -544,6 +554,14 @@ class Database:
         except (ValueError, TypeError):
             pages_to_scan = 2
 
+        pricing_strategy = str(saved.get("pricing_strategy", "conquista") or "conquista").strip().lower()
+        if pricing_strategy not in ("conquista", "equilibrado", "premium"):
+            pricing_strategy = "conquista"
+        try:
+            followup_hours = max(4, min(168, int(saved.get("followup_hours", 24))))
+        except (TypeError, ValueError):
+            followup_hours = 24
+
         auto_cfg = self.get_auto_submit_config()
         return {
             "target_keywords": target_kw,
@@ -557,6 +575,8 @@ class Database:
             "max_connections_per_day": self.get_max_connections_per_day(),
             "auto_submit_enabled": auto_cfg["enabled"],
             "auto_submit_min_score": auto_cfg["min_score"],
+            "pricing_strategy": pricing_strategy,
+            "followup_hours": followup_hours,
         }
 
     def save_search_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -616,6 +636,17 @@ class Database:
         if "auto_submit_min_score" in new_config:
             try:
                 current["auto_submit_min_score"] = max(70.0, min(100.0, float(new_config["auto_submit_min_score"])))
+            except (TypeError, ValueError):
+                pass
+
+        if "pricing_strategy" in new_config:
+            val = str(new_config["pricing_strategy"] or "").strip().lower()
+            if val in ("conquista", "equilibrado", "premium"):
+                current["pricing_strategy"] = val
+
+        if "followup_hours" in new_config:
+            try:
+                current["followup_hours"] = max(4, min(168, int(new_config["followup_hours"])))
             except (TypeError, ValueError):
                 pass
 

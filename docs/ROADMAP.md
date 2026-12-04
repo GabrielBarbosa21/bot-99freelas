@@ -93,6 +93,15 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 11.3**: Central de Propostas Completa (`⏳ Pendentes`, `🚀 Enviadas & 99Freelas` com sync `/my-proposals`, `🗑️ Descartadas`), Modal de Revisão Turbinado (briefing visível, edição de preço e prazo, `-15%/+15%`, rascunho, copiar, contador `X/3000`, instrução livre para o Gemini, alerta de concorrência atualizada, limpeza em lote de saturadas) e comando `/prazo` no Telegram.
 - [x] **Card 11.4**: Suíte de Testes Automatizados da Fase 11 (`test_phase11_flow_improvements.py`) e validação completa sem regressões.
 
+---
+
+### 📌 Fase 12: Motor de Conversão & Fechamento
+- [x] **Card 12.1**: Precificação Inteligente com Gemini (`estimated_hours`, `suggested_delivery_days`, `complexity`) + Modos de Estratégia (`🎯 Conquista -30%`, `⚖️ Equilibrado -15%`, `💎 Premium 0%`) no Painel Web e Telegram (`/estrategia`).
+- [x] **Card 12.2**: Radar de Follow-up Inteligente (24h/48h) com detecção de conversas paradas, cooldown anti-spam, geração humana com Gemini, painel na aba Chat e comando `/followup` no Telegram.
+- [x] **Card 12.3**: Assistente de Fechamento no Chat com 1 clique (`📋 Mini-Escopo` e `🛡️ Orçar Extra / No-Free-Work`) no Painel Web e no Telegram.
+- [x] **Card 12.4**: Analytics de Conversão (`analytics.py`, aba **📊 Conversão** no Painel Web e `/conversao` no Telegram) com funil real, quebras por estilo/concorrência/preço/tag e diagnóstico IA.
+- [x] **Card 12.5**: Suíte de Testes Automatizados da Fase 12 (`test_phase12_conversion_engine.py`), validação JS e deploy em produção.
+
 
 
 
