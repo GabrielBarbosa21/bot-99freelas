@@ -170,8 +170,8 @@ class FreelasMonitor:
                     self.log(f"❌ Erro definitivo ao consultar '{url}' após {max_retries} tentativas: {e}", level="error")
         return None
 
-    async def fetch_latest_projects(self) -> List[Project]:
-        """Busca projetos em todas as categorias, páginas e termos configurados no 99Freelas (Card 8.1)."""
+    async def fetch_latest_projects(self, targets_override: Optional[List[Tuple[str, str]]] = None) -> List[Project]:
+        """Busca projetos em paralelo controlado (Semaphore=3) em todas as fontes configuradas (Card 8.1 & 11.1)."""
         cookie_header = session_manager.get_cookie_header()
         headers = {
             **session_manager.DEFAULT_HEADERS,
@@ -179,35 +179,118 @@ class FreelasMonitor:
         }
 
         cfg = db.get_search_config() if db else {}
-        targets = self.build_target_urls(cfg)
+        targets = targets_override if targets_override is not None else self.build_target_urls(cfg)
+
+        sem = asyncio.Semaphore(3)
+
+        async def _scan_one(label: str, url: str) -> Tuple[str, str, List[Project]]:
+            if self.stop_requested:
+                return label, url, []
+            async with sem:
+                if self.stop_requested:
+                    return label, url, []
+                html = await self._fetch_url_with_retry(url, headers=headers)
+                if not html:
+                    return label, url, []
+                return label, url, FreelasParser.parse_projects_page(html)
+
+        results = await asyncio.gather(*(_scan_one(label, url) for label, url in targets))
 
         unique: Dict[str, Project] = {}
         sources_report: List[Dict[str, Any]] = []
-
-        for label, url in targets:
-            if self.stop_requested:
-                break
-            html = await self._fetch_url_with_retry(url, headers=headers)
-            found_count = 0
-            if html:
-                projects = FreelasParser.parse_projects_page(html)
-                found_count = len(projects)
-                for p in projects:
-                    if p.id not in unique:
-                        unique[p.id] = p
+        for label, url, projects in results:
+            found_count = len(projects)
+            for p in projects:
+                if p.id not in unique:
+                    unique[p.id] = p
             sources_report.append({"label": label, "url": url, "found": found_count})
             self.log(f"   🌐 [{label}] → {found_count} projetos lidos")
 
-        self.last_scan_summary = {
-            "sources": sources_report,
-            "urls_scanned": len(sources_report),
-            "total_found": len(unique),
-            "sort_order": cfg.get("sort_order", "mais-recentes"),
-            "categories": cfg.get("categories", []),
-            "search_queries": cfg.get("search_queries", []),
-            "timestamp": datetime.now().strftime("%d/%m %H:%M:%S"),
-        }
+        if targets_override is None:
+            self.last_scan_summary = {
+                "sources": sources_report,
+                "urls_scanned": len(sources_report),
+                "total_found": len(unique),
+                "sort_order": cfg.get("sort_order", "mais-recentes"),
+                "categories": cfg.get("categories", []),
+                "search_queries": cfg.get("search_queries", []),
+                "timestamp": datetime.now().strftime("%d/%m %H:%M:%S"),
+            }
         return list(unique.values())
+
+    def _refresh_seen_project(self, project: Project) -> bool:
+        """Atualiza concorrência/orçamento de um projeto já salvo sem reprocessar triagem (Card 11.1)."""
+        existing = db.get_project(project.id)
+        if not existing:
+            return False
+        updates: Dict[str, Any] = {}
+        old_count = int(existing.get("proposals_count") or 0)
+        if project.proposals_count != old_count and project.proposals_count >= old_count:
+            updates["proposals_count"] = project.proposals_count
+        if project.budget_min is not None and existing.get("budget_min") is None:
+            updates["budget_min"] = project.budget_min
+        if project.budget_max is not None and existing.get("budget_max") is None:
+            updates["budget_max"] = project.budget_max
+        if project.published_at and not existing.get("published_at"):
+            updates["published_at"] = project.published_at.isoformat()
+        if project.is_exclusive and not existing.get("is_exclusive"):
+            updates["is_exclusive"] = True
+        if updates:
+            db.update_project(project.id, updates)
+            return True
+        return False
+
+    async def quick_search(self, query: str, max_pages: int = 1) -> Dict[str, Any]:
+        """Executa busca instantânea sob demanda no 99Freelas por termo sem alterar filtros fixos (Card 11.2)."""
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return {"success": False, "error": "Informe um termo de busca.", "projects": []}
+
+        cfg = db.get_search_config() if db else {}
+        sort_order = str(cfg.get("sort_order", "mais-recentes") or "mais-recentes").strip()
+        pages = max(1, min(3, int(max_pages)))
+        targets: List[Tuple[str, str]] = []
+        for page in range(1, pages + 1):
+            params = {"q": clean_q, "order": sort_order}
+            if page > 1:
+                params["page"] = str(page)
+            url = f"https://www.99freelas.com.br/projects?{urllib.parse.urlencode(params)}"
+            targets.append((f"busca-rapida:'{clean_q}'" + (f" (pág {page})" if page > 1 else ""), url))
+
+        self.log(f"🔎 [Busca Rápida] Pesquisando '{clean_q}' direto no 99Freelas...")
+        projects = await self.fetch_latest_projects(targets_override=targets)
+
+        new_count = 0
+        approved_count = 0
+        updated_count = 0
+        matched_ids: List[str] = []
+        for project in projects:
+            matched_ids.append(project.id)
+            if not db.is_project_seen(project.id):
+                new_count += 1
+                outcome = await self.process_project(project)
+                if outcome == "approved":
+                    approved_count += 1
+            else:
+                if self._refresh_seen_project(project):
+                    updated_count += 1
+
+        stored = [db.get_project(pid) for pid in matched_ids]
+        stored_clean = [p for p in stored if p]
+        self.log(
+            f"✅ [Busca Rápida '{clean_q}'] {len(stored_clean)} encontrados "
+            f"({new_count} novos, {approved_count} aprovados, {updated_count} atualizados)."
+        )
+        return {
+            "success": True,
+            "query": clean_q,
+            "total_found": len(stored_clean),
+            "new_found": new_count,
+            "approved_count": approved_count,
+            "updated_count": updated_count,
+            "projects": stored_clean,
+            "message": f"Busca '{clean_q}': {len(stored_clean)} projetos ({new_count} novos, {approved_count} aprovados).",
+        }
 
     async def process_project(self, project: Project, force_reprocess: bool = False) -> str:
         """Executa a triagem completa, precificação e envio/notificação. Retorna status ('approved'|'rejected'|'skipped')."""
@@ -256,6 +339,10 @@ class FreelasMonitor:
         # 3. Proteção contra duplicidade + Validação de Conexões Diárias
         if db.has_sent_proposal_for_project(project.id):
             self.log("   ℹ️ Já existe proposta enviada para este projeto. Ignorando duplicidade.")
+            return "approved"
+
+        if db.find_pending_proposal_for_project(project.id):
+            self.log("   ℹ️ Já existe proposta pendente na fila para este projeto. Ignorando duplicidade.")
             return "approved"
 
         if not db.can_send_proposal_today():
@@ -366,6 +453,7 @@ class FreelasMonitor:
         new_count = 0
         approved_count = 0
         rejected_count = 0
+        refreshed_count = 0
         for project in projects:
             if self.stop_requested:
                 break
@@ -376,9 +464,15 @@ class FreelasMonitor:
                     approved_count += 1
                 elif outcome == "rejected":
                     rejected_count += 1
+            else:
+                if self._refresh_seen_project(project):
+                    refreshed_count += 1
 
         if new_count == 0:
-            self.log("😴 Nenhum projeto novo desde a última checagem.")
+            if refreshed_count > 0:
+                self.log(f"🔄 Nenhum projeto novo; concorrência atualizada em {refreshed_count} projeto(s) do feed.")
+            else:
+                self.log("😴 Nenhum projeto novo desde a última checagem.")
         else:
             self.log(f"📊 Resumo [{cycle_label}]: {new_count} novos ({approved_count} aprovados, {rejected_count} descartados).")
 

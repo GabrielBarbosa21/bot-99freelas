@@ -213,41 +213,123 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
         <!-- Conteúdo das Abas -->
 
-        <!-- ABA 1: FILA DE APROVAÇÃO (HUMAN-IN-THE-LOOP) -->
+        <!-- ABA 1: CENTRAL DE PROPOSTAS (HUMAN-IN-THE-LOOP + HISTÓRICO 99F - CARD 11.3) -->
         <section id="tab-proposals" class="tab-content space-y-4">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                    <h2 class="text-sm font-bold text-white">Propostas Aguardando Aprovação</h2>
-                    <p class="text-xs text-slate-400">Propostas elaboradas com IA prontas para leitura. Nenhuma conexão é gasta sem sua confirmação.</p>
+                    <h2 class="text-sm font-bold text-white">Central de Propostas</h2>
+                    <p class="text-xs text-slate-400">Revise, ajuste preço/prazo com IA, acompanhe envios reais no 99Freelas e gerencie descartes sem perder controle das conexões.</p>
                 </div>
-                <button onclick="fetchPendingProposals()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 transition">
-                    Atualizar Fila
+                <div class="flex items-center flex-wrap gap-2">
+                    <button onclick="cleanupSaturatedProposals()" title="Descarta pendentes cujo projeto já estourou a concorrência máxima" class="text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/30 transition">
+                        🧹 Limpar Saturadas
+                    </button>
+                    <button onclick="syncMyProposals99F()" id="btn-sync-my-proposals" class="text-xs bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 px-3 py-1.5 rounded-lg border border-indigo-500/30 transition">
+                        🔄 Sincronizar 99Freelas
+                    </button>
+                    <button onclick="refreshProposalsCenter()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+                        ↻ Atualizar
+                    </button>
+                </div>
+            </div>
+
+            <!-- Sub-abas da Central de Propostas -->
+            <div class="flex items-center flex-wrap gap-2 border-b border-slate-800/80 pb-2 text-xs">
+                <button onclick="switchProposalsSubTab('pending')" id="prop-subtab-pending" class="prop-subtab-btn px-3 py-1.5 rounded-lg bg-indigo-600/20 text-indigo-200 border border-indigo-500/40 font-semibold transition flex items-center space-x-1.5">
+                    <span>⏳ Fila de Aprovação</span>
+                    <span id="prop-subbadge-pending" class="bg-amber-500/20 text-amber-300 text-[10px] px-1.5 rounded-full font-bold">0</span>
+                </button>
+                <button onclick="switchProposalsSubTab('sent')" id="prop-subtab-sent" class="prop-subtab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800 transition flex items-center space-x-1.5">
+                    <span>🚀 Enviadas &amp; 99Freelas</span>
+                    <span id="prop-subbadge-sent" class="bg-slate-800 text-slate-300 text-[10px] px-1.5 rounded-full font-bold">0</span>
+                </button>
+                <button onclick="switchProposalsSubTab('rejected')" id="prop-subtab-rejected" class="prop-subtab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800 transition flex items-center space-x-1.5">
+                    <span>🗑️ Descartadas</span>
+                    <span id="prop-subbadge-rejected" class="bg-slate-800 text-slate-400 text-[10px] px-1.5 rounded-full font-bold">0</span>
                 </button>
             </div>
 
-            <!-- Lista de Propostas Pendentes -->
+            <!-- Sub-aba 1: Lista de Propostas Pendentes -->
             <div id="pending-proposals-list" class="space-y-3">
                 <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-8 text-center text-slate-500 text-xs">
                     <span class="text-2xl block mb-2">☕</span>
                     Tudo limpo! Nenhuma proposta pendente no momento. Quando o monitor identificar oportunidades com score alto, elas aparecerão aqui.
                 </div>
             </div>
+
+            <!-- Sub-aba 2: Propostas Enviadas & Status Real no 99Freelas -->
+            <div id="sent-proposals-list" class="hidden space-y-3"></div>
+
+            <!-- Sub-aba 3: Propostas Descartadas -->
+            <div id="rejected-proposals-list" class="hidden space-y-3"></div>
         </section>
 
-        <!-- ABA 2: FEED DO 99FREELAS (INTERATIVO - CARD 8.2) -->
+        <!-- ABA 2: FEED DO 99FREELAS (BUSCA INSTANTÂNEA, IMPORTAR LINK & FEED INTELIGENTE - CARD 8.2 & 11.2) -->
         <section id="tab-feed" class="tab-content hidden space-y-4">
+            <!-- Barra de Descoberta Rápida: Busca Sob Demanda + Importar Link Direto -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold text-sky-300">🔎 Busca Instantânea no 99Freelas</span>
+                        <span class="text-[10px] text-slate-500">Pesquisa ao vivo sem alterar filtros fixos</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <input type="text" id="quick-search-input" onkeydown="if(event.key==='Enter') runQuickSearch99F()"
+                            placeholder="Ex.: n8n, bot whatsapp, scraping, excel, fastapi..."
+                            class="flex-1 bg-slate-950 border border-slate-700/80 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+                        <button id="btn-quick-search" onclick="runQuickSearch99F()"
+                            class="text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition whitespace-nowrap shadow">
+                            🔎 Buscar no 99F
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold text-emerald-300">🔗 Importar Link de Projeto (1 Clique ➔ Proposta IA)</span>
+                        <span class="text-[10px] text-slate-500">Lê briefing completo + gera proposta</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <input type="url" id="import-url-input" onkeydown="if(event.key==='Enter') importProjectByUrl()"
+                            placeholder="Cole https://www.99freelas.com.br/project/..."
+                            class="flex-1 bg-slate-950 border border-slate-700/80 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                        <button id="btn-import-url" onclick="importProjectByUrl()"
+                            class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition whitespace-nowrap shadow">
+                            ⚡ Importar &amp; Propor
+                        </button>
+                    </div>
+                </div>
+            </div>
+
             <div class="flex items-center justify-between flex-wrap gap-3">
                 <div>
                     <h2 class="text-sm font-bold text-white">Projetos Identificados no 99Freelas</h2>
-                    <p class="text-xs text-slate-400">Clique em qualquer projeto para ver a descrição completa, o motivo do filtro, analisar com Gemini ou gerar proposta.</p>
+                    <p class="text-xs text-slate-400">Filtre, ordene por score ou frescor, clique para ver o briefing completo ou gerar proposta com Gemini.</p>
                 </div>
                 <div class="flex items-center flex-wrap gap-2">
-                    <input type="text" id="feed-search-input" oninput="applyFeedFilters()" placeholder="🔎 Filtrar título, motivo ou tag..."
-                        class="bg-slate-950 border border-slate-700/80 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 w-56">
+                    <input type="text" id="feed-search-input" oninput="feedPage=1; applyFeedFilters()" placeholder="🔎 Filtrar título, motivo ou tag..."
+                        class="bg-slate-950 border border-slate-700/80 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 w-52">
+                    <select id="feed-sort-select" onchange="feedPage=1; applyFeedFilters()"
+                        class="bg-slate-950 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+                        <option value="recent">🕒 Mais Recentes</option>
+                        <option value="score">⭐ Maior Score</option>
+                        <option value="competition">👥 Menor Concorrência</option>
+                        <option value="budget">💰 Maior Orçamento</option>
+                    </select>
                     <button onclick="filterProjectsTable('all', this)" class="feed-filter-btn px-2.5 py-1 rounded-md text-xs bg-slate-800 text-white font-medium">Todos</button>
                     <button onclick="filterProjectsTable('approved', this)" class="feed-filter-btn px-2.5 py-1 rounded-md text-xs text-slate-400 hover:text-white">Aprovados</button>
                     <button onclick="filterProjectsTable('rejected', this)" class="feed-filter-btn px-2.5 py-1 rounded-md text-xs text-slate-400 hover:text-white">Descartados</button>
                 </div>
+            </div>
+
+            <!-- Chips Rápidos de Filtro do Feed -->
+            <div class="flex items-center flex-wrap gap-1.5 text-[11px]">
+                <span class="text-slate-500 mr-1">Atalhos:</span>
+                <button type="button" id="chip-feed-fresh" onclick="toggleFeedChip('fresh')" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 hover:border-amber-500/40 transition">🔥 Recentes (&lt;2h)</button>
+                <button type="button" id="chip-feed-lowcomp" onclick="toggleFeedChip('lowcomp')" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 hover:border-emerald-500/40 transition">👥 ≤5 propostas</button>
+                <button type="button" id="chip-feed-exclusive" onclick="toggleFeedChip('exclusive')" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 hover:border-amber-500/40 transition">⭐ Exclusivo Pro</button>
+                <button type="button" id="chip-feed-unproposed" onclick="toggleFeedChip('unproposed')" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 hover:border-indigo-500/40 transition">✨ Sem proposta ainda</button>
+                <span id="feed-results-counter" class="ml-auto text-[11px] text-slate-500"></span>
             </div>
 
             <div class="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
@@ -269,6 +351,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                             </tr>
                         </tbody>
                     </table>
+                </div>
+                <!-- Paginação do Feed -->
+                <div id="feed-pagination-bar" class="hidden flex items-center justify-between px-4 py-2.5 bg-slate-950/50 border-t border-slate-800 text-xs text-slate-400">
+                    <span id="feed-page-info">Página 1 de 1</span>
+                    <div class="flex items-center space-x-2">
+                        <button type="button" id="btn-feed-prev" onclick="changeFeedPage(-1)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 transition">◀ Anterior</button>
+                        <button type="button" id="btn-feed-next" onclick="changeFeedPage(1)" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 transition">Próxima ▶</button>
+                    </div>
                 </div>
             </div>
         </section>
@@ -470,6 +560,15 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 </div>
             </div>
 
+            <!-- Presets 1-Clique de Busca (Card 11.2) -->
+            <div class="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex items-center flex-wrap gap-2 text-xs">
+                <span class="text-slate-400 font-semibold mr-1">⚡ Presets Rápidos (1 clique):</span>
+                <button type="button" onclick="applySearchPreset('python')" class="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/30 transition">🐍 Python &amp; Automação</button>
+                <button type="button" onclick="applySearchPreset('bots_ia')" class="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 transition">🤖 Bots, WhatsApp &amp; IA</button>
+                <button type="button" onclick="applySearchPreset('scraping')" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border border-sky-500/30 transition">🕷️ Scraping, APIs &amp; Dados</button>
+                <button type="button" onclick="applySearchPreset('quickwins')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 transition">⚡ Quick Wins (≤8 prop.)</button>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <!-- Painel 1: Tags Prioritárias, Categorias e Termos de Busca -->
                 <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -627,52 +726,106 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         </section>
     </main>
 
-    <!-- MODAL: VER / EDITAR PROPOSTA PENDENTE -->
+    <!-- MODAL: VER / EDITAR PROPOSTA PENDENTE (TURBINADO - CARD 11.3) -->
     <div id="modal-proposal" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-        <div class="bg-slate-900 border border-slate-800 w-full max-w-2xl rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div>
-                    <h3 class="text-sm font-bold text-white" id="modal-prop-title">Revisar Proposta</h3>
+        <div class="bg-slate-900 border border-slate-800 w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div class="flex items-start justify-between border-b border-slate-800 pb-3 gap-3">
+                <div class="space-y-0.5">
+                    <div class="flex items-center flex-wrap gap-2">
+                        <h3 class="text-sm font-bold text-white" id="modal-prop-title">Revisar Proposta</h3>
+                        <a id="modal-prop-link" href="#" target="_blank" class="hidden text-xs text-indigo-400 hover:text-indigo-300 font-semibold">Abrir 99F ↗</a>
+                    </div>
                     <p class="text-xs text-slate-400" id="modal-prop-client">Cliente: Carregando...</p>
                 </div>
                 <button onclick="closeProposalModal()" class="text-slate-400 hover:text-white text-lg">✕</button>
             </div>
 
-            <div class="grid grid-cols-2 gap-3 text-xs">
+            <!-- Alerta de Concorrência Atualizada -->
+            <div id="modal-prop-comp-alert" class="hidden bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2.5 text-xs text-amber-200 flex items-center space-x-2">
+                <span>⚠️</span>
+                <span id="modal-prop-comp-alert-text"></span>
+            </div>
+
+            <!-- Resumo / Briefing do Projeto (Recolhível) -->
+            <details class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-xs group" open>
+                <summary class="cursor-pointer font-semibold text-slate-300 flex items-center justify-between select-none">
+                    <span>📄 Briefing do Projeto &amp; Gancho IA</span>
+                    <span id="modal-prop-budget-badge" class="text-[11px] font-normal text-emerald-300">Orçamento: A combinar</span>
+                </summary>
+                <div class="mt-2.5 space-y-2 border-t border-slate-800/80 pt-2.5">
+                    <div id="modal-prop-skills" class="flex flex-wrap gap-1"></div>
+                    <div id="modal-prop-ai-angle" class="hidden text-[11px] text-purple-300 bg-purple-500/10 border border-purple-500/20 rounded-lg px-2.5 py-1.5"></div>
+                    <div id="modal-prop-briefing" class="text-slate-300 whitespace-pre-wrap max-h-36 overflow-y-auto leading-relaxed text-[11px]">
+                        Sem briefing detalhado.
+                    </div>
+                </div>
+            </details>
+
+            <!-- Preço e Prazo Editáveis -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
-                    <label class="block text-slate-400 mb-1">Valor Proposto (R$)</label>
-                    <input type="number" id="modal-prop-price" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-100 font-semibold focus:outline-none focus:border-indigo-500">
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="text-slate-400">Valor Proposto (R$)</label>
+                        <div class="flex items-center space-x-1">
+                            <button type="button" onclick="adjustModalPrice(0.85)" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-amber-300 px-1.5 py-0.5 rounded border border-slate-700 transition">-15%</button>
+                            <button type="button" onclick="adjustModalPrice(1.15)" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-emerald-300 px-1.5 py-0.5 rounded border border-slate-700 transition">+15%</button>
+                        </div>
+                    </div>
+                    <input type="number" step="5" min="50" id="modal-prop-price" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-100 font-semibold focus:outline-none focus:border-indigo-500">
                 </div>
                 <div>
-                    <label class="block text-slate-400 mb-1">Prazo de Entrega</label>
-                    <input type="text" id="modal-prop-days" readonly class="w-full bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-400">
+                    <label class="block text-slate-400 mb-1">Prazo de Entrega (dias úteis)</label>
+                    <input type="number" min="1" max="180" id="modal-prop-days" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-100 font-semibold focus:outline-none focus:border-indigo-500">
                 </div>
             </div>
 
+            <!-- Texto da Proposta + Refino por Estilo e Instrução Livre -->
             <div class="space-y-2">
                 <div class="flex items-center justify-between flex-wrap gap-2">
-                    <label class="block text-xs text-slate-400">Texto da Proposta (Gerado com IA):</label>
+                    <div class="flex items-center space-x-2">
+                        <label class="block text-xs text-slate-400">Texto da Proposta:</label>
+                        <span id="modal-prop-char-count" class="text-[10px] font-mono-code text-slate-500">0 / 3000</span>
+                    </div>
                     <div class="flex items-center flex-wrap gap-1">
-                        <span class="text-[10px] text-purple-300 font-semibold mr-1">✨ Refinar com Gemini:</span>
-                        <button type="button" onclick="regenerateProposalWithStyle('direta')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">⚡ Mais Direta</button>
-                        <button type="button" onclick="regenerateProposalWithStyle('tecnica')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">🧠 Mais Técnica</button>
-                        <button type="button" onclick="regenerateProposalWithStyle('perguntas')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">❓ Com Perguntas</button>
+                        <span class="text-[10px] text-purple-300 font-semibold mr-1">✨ Estilo Gemini:</span>
+                        <button type="button" onclick="regenerateProposalWithStyle('direta')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">⚡ Direta</button>
+                        <button type="button" onclick="regenerateProposalWithStyle('tecnica')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">🧠 Técnica</button>
+                        <button type="button" onclick="regenerateProposalWithStyle('perguntas')" class="text-[10px] bg-purple-500/15 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 px-2 py-0.5 rounded-md transition">❓ Perguntas</button>
                         <button type="button" onclick="regenerateProposalWithStyle('equilibrada')" class="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-md transition">🎯 Equilibrada</button>
                     </div>
                 </div>
-                <textarea id="modal-prop-text" rows="9" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs text-slate-100 leading-relaxed font-sans focus:outline-none focus:border-indigo-500"></textarea>
+                <textarea id="modal-prop-text" oninput="updateProposalCharCounter()" rows="9" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs text-slate-100 leading-relaxed font-sans focus:outline-none focus:border-indigo-500"></textarea>
+
+                <!-- Instrução Livre para o Gemini -->
+                <div class="flex items-center gap-2 pt-0.5">
+                    <input type="text" id="modal-prop-custom-instruction" onkeydown="if(event.key==='Enter') regenerateProposalWithStyle('equilibrada')"
+                        placeholder="✨ Instrução livre para o Gemini (ex.: destaque entrega em 2 etapas e cite experiência com WhatsApp API)..."
+                        class="flex-1 bg-slate-950 border border-purple-500/30 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-400">
+                    <button type="button" onclick="regenerateProposalWithStyle('equilibrada')"
+                        class="text-xs bg-purple-600/25 hover:bg-purple-600/45 text-purple-200 border border-purple-500/40 font-semibold px-3 py-1.5 rounded-lg transition whitespace-nowrap">
+                        ✨ Refinar IA
+                    </button>
+                </div>
             </div>
 
-            <div class="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
-                <button onclick="rejectCurrentProposal()" class="text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/20 hover:bg-rose-500/10 transition">
-                    Descartar Proposta
-                </button>
-                <div class="flex space-x-2">
+            <div class="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-800 text-xs">
+                <div class="flex items-center space-x-2">
+                    <button onclick="rejectCurrentProposal()" class="text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/20 hover:bg-rose-500/10 transition">
+                        🗑️ Descartar
+                    </button>
+                    <button type="button" onclick="copyCurrentProposalText()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+                        📋 Copiar
+                    </button>
+                </div>
+                <div class="flex items-center flex-wrap gap-2">
+                    <button type="button" onclick="saveProposalDraft()" class="bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 font-semibold px-3 py-1.5 rounded-lg transition">
+                        💾 Salvar Rascunho
+                    </button>
                     <button onclick="closeProposalModal()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg transition">
                         Cancelar
                     </button>
                     <button onclick="confirmApproveProposal()" id="btn-modal-approve" class="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-4 py-1.5 rounded-lg transition shadow flex items-center space-x-1.5">
-                        <span>✅ Aprovar & Enviar Agora</span>
+                        <span>✅ Aprovar &amp; Enviar Agora</span>
                     </button>
                 </div>
             </div>
@@ -963,9 +1116,16 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     <script>
         let allProjects = [];
         let pendingProposals = [];
+        let sentProposals = [];
+        let rejectedProposals = [];
+        let trackedMyProposals = [];
+        let currentProposalsSubTab = 'pending';
         let currentModalProposal = null;
         let currentDetailProjectId = null;
         let currentFeedFilter = 'all';
+        let feedChips = { fresh: false, lowcomp: false, exclusive: false, unproposed: false };
+        let feedPage = 1;
+        const FEED_PER_PAGE = 25;
         let lastLogCount = 0;
         let toastTimeout = null;
 
@@ -1024,8 +1184,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('kpi-revenue').textContent = 'R$ ' + (metrics.total_revenue_earned || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2});
                 document.getElementById('kpi-pipeline').textContent = 'Pipeline: R$ ' + (metrics.pipeline_value || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2});
 
-                // Fila de Propostas Pendentes
-                await fetchPendingProposals();
+                // Central de Propostas (Pendentes + Histórico + 99Freelas)
+                await refreshProposalsCenter();
 
                 // Feed de Projetos
                 allProjects = await fetch('/api/projects').then(r => r.json());
@@ -1381,6 +1541,187 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        async function refreshProposalsCenter() {
+            await fetchPendingProposals();
+            try {
+                const [sentHist, rejHist, tracked] = await Promise.all([
+                    fetch('/api/proposals/history?status=sent').then(r => r.json()).catch(() => []),
+                    fetch('/api/proposals/history?status=rejected').then(r => r.json()).catch(() => []),
+                    fetch('/api/my-proposals').then(r => r.json()).catch(() => []),
+                ]);
+                sentProposals = Array.isArray(sentHist) ? sentHist : [];
+                rejectedProposals = Array.isArray(rejHist) ? rejHist : [];
+                trackedMyProposals = Array.isArray(tracked) ? tracked : [];
+                renderSentProposals();
+                renderRejectedProposals();
+            } catch (e) {
+                console.error("Erro ao carregar histórico de propostas:", e);
+            }
+        }
+
+        function switchProposalsSubTab(subTab) {
+            currentProposalsSubTab = subTab;
+            const lists = {
+                pending: document.getElementById('pending-proposals-list'),
+                sent: document.getElementById('sent-proposals-list'),
+                rejected: document.getElementById('rejected-proposals-list'),
+            };
+            Object.entries(lists).forEach(([k, el]) => {
+                if (!el) return;
+                if (k === subTab) el.classList.remove('hidden');
+                else el.classList.add('hidden');
+            });
+            document.querySelectorAll('.prop-subtab-btn').forEach(btn => {
+                btn.className = "prop-subtab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800 transition flex items-center space-x-1.5";
+            });
+            const activeBtn = document.getElementById('prop-subtab-' + subTab);
+            if (activeBtn) {
+                activeBtn.className = "prop-subtab-btn px-3 py-1.5 rounded-lg bg-indigo-600/20 text-indigo-200 border border-indigo-500/40 font-semibold transition flex items-center space-x-1.5";
+            }
+        }
+
+        async function syncMyProposals99F() {
+            const btn = document.getElementById('btn-sync-my-proposals');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Sincronizando...'; }
+            try {
+                const res = await fetch('/api/my-proposals/sync', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }).then(r => r.json());
+                showToast(res.message || 'Sincronização concluída!', res.success ? 'success' : 'error');
+                await refreshProposalsCenter();
+                switchProposalsSubTab('sent');
+            } catch (e) {
+                showToast('Erro ao sincronizar /my-proposals: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🔄 Sincronizar 99Freelas'; }
+            }
+        }
+
+        async function cleanupSaturatedProposals() {
+            if (!confirm("Descartar automaticamente todas as propostas pendentes cujos projetos já passaram do limite máximo de concorrência?")) return;
+            try {
+                const res = await fetch('/api/proposals/cleanup-saturated', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: '{}'
+                }).then(r => r.json());
+                showToast(res.message || 'Limpeza concluída!', res.removed_count > 0 ? 'success' : 'info');
+                await fetchData();
+            } catch (e) {
+                showToast('Erro ao limpar propostas saturadas: ' + e.message, 'error');
+            }
+        }
+
+        function renderSentProposals() {
+            const container = document.getElementById('sent-proposals-list');
+            const badge = document.getElementById('prop-subbadge-sent');
+            const totalSent = Math.max(trackedMyProposals.length, sentProposals.length);
+            if (badge) badge.textContent = totalSent;
+            if (!container) return;
+
+            const parts = [];
+            if (trackedMyProposals.length > 0) {
+                parts.push(`
+                    <div class="space-y-2">
+                        <div class="text-[11px] font-semibold text-indigo-300 uppercase tracking-wider">📡 Status Real no 99Freelas (/my-proposals)</div>
+                        ${trackedMyProposals.map(it => {
+                            const st = it.status_label || 'Enviada';
+                            const low = st.toLowerCase();
+                            const badgeCls = (low.includes('aceit') || low.includes('andamento'))
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : ((low.includes('rejeit') || low.includes('recus') || low.includes('cancel'))
+                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                    : 'bg-sky-500/15 text-sky-300 border-sky-500/30');
+                            return `
+                                <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div class="space-y-1">
+                                        <div class="flex items-center flex-wrap gap-2">
+                                            <span class="text-[10px] px-2 py-0.5 rounded-full border font-semibold ${badgeCls}">${escapeHtml(st)}</span>
+                                            <a href="${escapeHtml(it.project_url || '#')}" target="_blank" class="text-xs font-semibold text-slate-100 hover:text-indigo-300 transition">${escapeHtml(it.project_title || 'Projeto')} ↗</a>
+                                        </div>
+                                        <div class="text-[11px] text-slate-400 flex items-center flex-wrap gap-3">
+                                            <span>💰 Oferta: <strong class="text-emerald-400">R$ ${Number(it.offer_value || 0).toFixed(2)}</strong></span>
+                                            ${it.delivery_text ? `<span>⏱️ ${escapeHtml(it.delivery_text)}</span>` : ''}
+                                            ${it.sent_date ? `<span>📅 ${escapeHtml(it.sent_date)}</span>` : ''}
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        ${it.chat_url ? `<a href="${escapeHtml(it.chat_url)}" target="_blank" class="text-[11px] bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/30 px-2.5 py-1 rounded-lg transition">💬 Chat (${it.messages_count || 0})</a>` : ''}
+                                        <a href="${escapeHtml(it.project_url || '#')}" target="_blank" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1 rounded-lg transition">Ver Anúncio ↗</a>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                `);
+            }
+
+            if (sentProposals.length > 0) {
+                parts.push(`
+                    <div class="space-y-2 pt-1">
+                        <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">🚀 Histórico Local Enviado pelo Bot</div>
+                        ${sentProposals.map(p => `
+                            <div class="bg-slate-900/80 border border-slate-800/80 rounded-xl p-3.5 space-y-2">
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div class="flex items-center flex-wrap gap-2">
+                                        <span class="text-[10px] px-2 py-0.5 rounded-full border font-semibold ${p.simulated ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'}">${p.simulated ? '🧪 DRY-RUN' : '🚀 LIVE'}</span>
+                                        ${p.auto_submitted ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">⚡ AUTO</span>' : ''}
+                                        <span class="text-xs font-semibold text-slate-100">${escapeHtml(p.project_title || 'Projeto')}</span>
+                                        ${p.project_url ? `<a href="${escapeHtml(p.project_url)}" target="_blank" class="text-xs text-indigo-400 hover:text-indigo-300">↗</a>` : ''}
+                                    </div>
+                                    <div class="text-[11px] text-slate-400">
+                                        <strong class="text-emerald-400">R$ ${Number(p.price || 0).toFixed(2)}</strong> • ${p.delivery_days || 2}d
+                                    </div>
+                                </div>
+                                <div class="text-[11px] text-slate-400 line-clamp-2">${escapeHtml(p.proposal_text || '')}</div>
+                            </div>
+                        `).join('')}
+                    </div>
+                `);
+            }
+
+            if (parts.length === 0) {
+                container.innerHTML = `
+                    <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-8 text-center text-slate-500 text-xs">
+                        <span class="text-2xl block mb-2">🚀</span>
+                        Nenhuma proposta enviada registrada ainda. Clique em <strong>🔄 Sincronizar 99Freelas</strong> para puxar seu histórico de <code>/my-proposals</code>!
+                    </div>
+                `;
+            } else {
+                container.innerHTML = parts.join('');
+            }
+        }
+
+        function renderRejectedProposals() {
+            const container = document.getElementById('rejected-proposals-list');
+            const badge = document.getElementById('prop-subbadge-rejected');
+            if (badge) badge.textContent = rejectedProposals.length;
+            if (!container) return;
+            if (rejectedProposals.length === 0) {
+                container.innerHTML = `
+                    <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-8 text-center text-slate-500 text-xs">
+                        Nenhuma proposta descartada no histórico.
+                    </div>
+                `;
+                return;
+            }
+            container.innerHTML = rejectedProposals.slice(0, 40).map(p => `
+                <div class="bg-slate-900/70 border border-slate-800/80 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="space-y-1">
+                        <div class="flex items-center gap-2">
+                            <span class="text-[10px] bg-rose-500/10 text-rose-300 border border-rose-500/20 px-2 py-0.5 rounded-full">Descartada</span>
+                            <span class="text-xs font-semibold text-slate-200">${escapeHtml(p.project_title || 'Projeto')}</span>
+                            ${p.project_url ? `<a href="${escapeHtml(p.project_url)}" target="_blank" class="text-xs text-indigo-400 hover:text-indigo-300">↗</a>` : ''}
+                        </div>
+                        <div class="text-[11px] text-slate-400">
+                            ${escapeHtml(p.rejection_reason || 'Descartada manualmente')} • R$ ${Number(p.price || 0).toFixed(2)} (${p.delivery_days || 2}d)
+                        </div>
+                    </div>
+                    <button onclick="createProposalFromProject('${escapeHtml(String(p.project_id || ''))}')" class="text-[11px] bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/30 px-3 py-1 rounded-lg transition whitespace-nowrap">
+                        ✍️ Gerar Novamente
+                    </button>
+                </div>
+            `).join('');
+        }
+
         async function fetchPendingProposals() {
             try {
                 pendingProposals = await fetch('/api/proposals/pending').then(r => r.json());
@@ -1394,10 +1735,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             const container = document.getElementById('pending-proposals-list');
             const kpiCount = document.getElementById('kpi-pending-count');
             const tabBadge = document.getElementById('tab-proposals-badge');
+            const subBadge = document.getElementById('prop-subbadge-pending');
             const pulse = document.getElementById('kpi-pending-pulse');
 
             kpiCount.textContent = proposals.length;
             tabBadge.textContent = proposals.length;
+            if (subBadge) subBadge.textContent = proposals.length;
 
             if (proposals.length > 0) {
                 pulse.classList.remove('hidden');
@@ -1415,23 +1758,32 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 return;
             }
 
-            container.innerHTML = proposals.map(p => `
+            container.innerHTML = proposals.map(p => {
+                const deltaWarn = (p.proposals_delta && p.proposals_delta > 0)
+                    ? `<span class="bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] px-1.5 py-0.5 rounded font-semibold">⚠️ +${p.proposals_delta} novas prop.</span>`
+                    : '';
+                return `
                 <div class="bg-slate-900 border border-slate-800/90 hover:border-slate-700/80 p-4 rounded-xl shadow-sm transition space-y-3">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div class="space-y-1">
-                            <div class="flex items-center space-x-2">
+                            <div class="flex items-center flex-wrap gap-2">
                                 <span class="bg-purple-500/10 text-purple-300 font-bold px-2 py-0.5 rounded text-[11px] border border-purple-500/20">
                                     Score ${p.score ? Number(p.score).toFixed(0) : '85'}/100
                                 </span>
+                                ${p.is_exclusive ? '<span class="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] px-1.5 py-0.5 rounded font-semibold">⭐ Pro</span>' : ''}
+                                ${formatFreshness(p.published_at)}
+                                ${deltaWarn}
                                 <h3 class="font-semibold text-sm text-slate-100">${escapeHtml(p.project_title || 'Projeto 99Freelas')}</h3>
                                 ${p.project_url ? `<a href="${p.project_url}" target="_blank" class="text-xs text-indigo-400 hover:text-indigo-300">↗</a>` : ''}
                             </div>
-                            <div class="text-[11px] text-slate-400 flex items-center space-x-3">
+                            <div class="text-[11px] text-slate-400 flex items-center flex-wrap gap-x-3 gap-y-1">
                                 <span>Cliente: <strong>${escapeHtml(p.client_name || 'Cliente')}</strong></span>
+                                <span>•</span>
+                                <span>Orçamento: <strong>${formatBudget(p)}</strong></span>
                                 <span>•</span>
                                 <span>Concorrência: <strong>${p.proposals_count || 0} propostas</strong></span>
                                 <span>•</span>
-                                <span>Preço Sugerido: <strong class="text-emerald-400">R$ ${(p.price ? Number(p.price).toFixed(2) : '0.00')}</strong> (${p.delivery_days || 1} dias)</span>
+                                <span>Sua Oferta: <strong class="text-emerald-400">R$ ${(p.price ? Number(p.price).toFixed(2) : '0.00')}</strong> (${p.delivery_days || 1} dias)</span>
                             </div>
                         </div>
                         <div class="flex items-center space-x-2 self-end sm:self-auto">
@@ -1439,7 +1791,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                                 ✏️ Revisar / Editar
                             </button>
                             <button onclick="quickApproveProposal(${p.id})" class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3.5 py-1.5 rounded-lg transition shadow">
-                                ✅ Aprovar & Enviar
+                                ✅ Aprovar &amp; Enviar
                             </button>
                             <button onclick="quickRejectProposal(${p.id})" title="Descartar sem gastar conexão" class="text-xs bg-slate-800/60 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 px-2.5 py-1.5 rounded-lg transition">
                                 ✕
@@ -1451,7 +1803,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                         ${escapeHtml(p.proposal_text || '')}
                     </div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
 
         async function quickApproveProposal(propId) {
@@ -1491,16 +1844,89 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        function updateProposalCharCounter() {
+            const ta = document.getElementById('modal-prop-text');
+            const counter = document.getElementById('modal-prop-char-count');
+            if (!ta || !counter) return;
+            const len = ta.value.length;
+            counter.textContent = `${len} / 3000`;
+            counter.className = len > 2800
+                ? 'text-[10px] font-mono-code text-rose-400 font-bold'
+                : 'text-[10px] font-mono-code text-slate-500';
+        }
+
+        function adjustModalPrice(factor) {
+            const el = document.getElementById('modal-prop-price');
+            if (!el) return;
+            const cur = parseFloat(el.value) || 100;
+            const next = Math.max(50, Math.round((cur * factor) / 5) * 5);
+            el.value = next;
+        }
+
+        async function copyCurrentProposalText() {
+            const text = document.getElementById('modal-prop-text')?.value || '';
+            if (!text) return;
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('📋 Texto da proposta copiado para a área de transferência!', 'success');
+            } catch (e) {
+                showToast('Não foi possível copiar automaticamente.', 'warning');
+            }
+        }
+
         function openProposalModal(propId) {
             const p = pendingProposals.find(item => item.id == propId);
             if (!p) return;
             currentModalProposal = p;
 
             document.getElementById('modal-prop-title').textContent = p.project_title || 'Revisar Proposta';
-            document.getElementById('modal-prop-client').textContent = `Cliente: ${p.client_name || 'Não informado'} • Concorrência: ${p.proposals_count || 0} propostas`;
+            document.getElementById('modal-prop-client').textContent = `Cliente: ${p.client_name || 'Não informado'} • Concorrência: ${p.proposals_count || 0} propostas • Score: ${Number(p.score || 0).toFixed(0)}/100`;
+
+            const linkEl = document.getElementById('modal-prop-link');
+            if (linkEl) {
+                if (p.project_url) { linkEl.href = p.project_url; linkEl.classList.remove('hidden'); }
+                else { linkEl.classList.add('hidden'); }
+            }
+
+            // Alerta de concorrência atualizada
+            const alertBox = document.getElementById('modal-prop-comp-alert');
+            const alertTxt = document.getElementById('modal-prop-comp-alert-text');
+            if (alertBox && alertTxt) {
+                if (p.proposals_delta && p.proposals_delta > 0) {
+                    alertBox.classList.remove('hidden');
+                    alertTxt.textContent = `Atenção: a concorrência subiu de ${p.initial_proposals_count} para ${p.proposals_count} propostas (+${p.proposals_delta}) desde que entrou na fila!`;
+                } else {
+                    alertBox.classList.add('hidden');
+                }
+            }
+
+            // Briefing do projeto no modal
+            const budgetBadge = document.getElementById('modal-prop-budget-badge');
+            if (budgetBadge) budgetBadge.textContent = `Orçamento: ${formatBudget(p)}`;
+            const briefingEl = document.getElementById('modal-prop-briefing');
+            if (briefingEl) briefingEl.textContent = p.project_description || 'Sem descrição detalhada salva.';
+            const skillsEl = document.getElementById('modal-prop-skills');
+            if (skillsEl) {
+                const sks = [...new Set([...(p.skills_required || []), ...(p.matched_tags || [])])].slice(0, 8);
+                skillsEl.innerHTML = sks.map(s => `<span class="bg-slate-800 text-slate-300 border border-slate-700 text-[10px] px-1.5 py-0.5 rounded">${escapeHtml(s)}</span>`).join('');
+            }
+            const angleEl = document.getElementById('modal-prop-ai-angle');
+            if (angleEl) {
+                const angle = p.ai_analysis && p.ai_analysis.technical_angle;
+                if (angle) {
+                    angleEl.classList.remove('hidden');
+                    angleEl.textContent = `💡 Gancho IA: ${angle}`;
+                } else {
+                    angleEl.classList.add('hidden');
+                }
+            }
+
             document.getElementById('modal-prop-price').value = p.price || 0;
-            document.getElementById('modal-prop-days').value = `${p.delivery_days || 2} dias úteis`;
+            document.getElementById('modal-prop-days').value = p.delivery_days || 2;
             document.getElementById('modal-prop-text').value = p.proposal_text || '';
+            const customEl = document.getElementById('modal-prop-custom-instruction');
+            if (customEl) customEl.value = '';
+            updateProposalCharCounter();
 
             document.getElementById('modal-proposal').classList.remove('hidden');
         }
@@ -1510,9 +1936,44 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             currentModalProposal = null;
         }
 
+        async function saveProposalDraft() {
+            if (!currentModalProposal) return;
+            const price = parseFloat(document.getElementById('modal-prop-price').value);
+            const days = parseInt(document.getElementById('modal-prop-days').value, 10) || 2;
+            const text = document.getElementById('modal-prop-text').value.trim();
+            if (!text) {
+                showToast("O texto da proposta não pode ficar vazio!", 'warning');
+                return;
+            }
+            try {
+                const res = await fetch('/api/proposals/save-draft', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        proposal_id: currentModalProposal.id,
+                        price: price,
+                        delivery_days: days,
+                        edited_text: text,
+                    })
+                }).then(r => r.json());
+                if (res.success) {
+                    currentModalProposal.price = price;
+                    currentModalProposal.delivery_days = days;
+                    currentModalProposal.proposal_text = text;
+                    showToast("💾 Rascunho salvo! Nenhuma conexão foi gasta.", 'success');
+                    fetchPendingProposals();
+                } else {
+                    showToast(res.error || 'Erro ao salvar rascunho.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro de comunicação: ' + e.message, 'error');
+            }
+        }
+
         async function confirmApproveProposal() {
             if (!currentModalProposal) return;
             const price = parseFloat(document.getElementById('modal-prop-price').value);
+            const days = parseInt(document.getElementById('modal-prop-days').value, 10) || 2;
             const text = document.getElementById('modal-prop-text').value.trim();
 
             if (!text) {
@@ -1531,6 +1992,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     body: JSON.stringify({
                         proposal_id: currentModalProposal.id,
                         price: price,
+                        delivery_days: days,
                         edited_text: text
                     })
                 }).then(r => r.json());
@@ -1546,7 +2008,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 alert("Erro ao aprovar proposta: " + e.message);
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = `<span>✅ Aprovar & Enviar Agora</span>`;
+                btn.innerHTML = `<span>✅ Aprovar &amp; Enviar Agora</span>`;
             }
         }
 
@@ -1560,18 +2022,34 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             if (!currentModalProposal) return;
             const textarea = document.getElementById('modal-prop-text');
             const price = parseFloat(document.getElementById('modal-prop-price').value) || currentModalProposal.price;
+            const days = parseInt(document.getElementById('modal-prop-days').value, 10) || currentModalProposal.delivery_days || 2;
+            const customInstruction = (document.getElementById('modal-prop-custom-instruction')?.value || '').trim();
             const prevText = textarea.value;
             textarea.disabled = true;
-            showToast(`✨ Gemini reescrevendo proposta no estilo '${style}'...`, 'info');
+            showToast(
+                customInstruction
+                    ? `✨ Gemini refinando proposta com sua instrução...`
+                    : `✨ Gemini reescrevendo proposta no estilo '${style}'...`,
+                'info'
+            );
             try {
                 const res = await fetch('/api/proposals/regenerate', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({proposal_id: currentModalProposal.id, style: style, price: price})
+                    body: JSON.stringify({
+                        proposal_id: currentModalProposal.id,
+                        style: style,
+                        price: price,
+                        delivery_days: days,
+                        custom_instruction: customInstruction,
+                    })
                 }).then(r => r.json());
                 if (res.success && res.proposal_text) {
                     textarea.value = res.proposal_text;
                     currentModalProposal.proposal_text = res.proposal_text;
+                    currentModalProposal.price = price;
+                    currentModalProposal.delivery_days = days;
+                    updateProposalCharCounter();
                     showToast(res.used_gemini ? `✨ Proposta refinada com Gemini (${style})!` : `⚠️ Gemini indisponível, aplicado template (${res.ai_error || 'fallback'}).`, res.used_gemini ? 'success' : 'warning');
                     fetchPendingProposals();
                 } else {
@@ -1606,14 +2084,126 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             return 'A combinar';
         }
 
+        async function runQuickSearch99F() {
+            const input = document.getElementById('quick-search-input');
+            const btn = document.getElementById('btn-quick-search');
+            const query = (input?.value || '').trim();
+            if (!query) {
+                showToast('Digite um termo para pesquisar no 99Freelas (ex.: n8n, python, scraping).', 'warning');
+                return;
+            }
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Buscando...'; }
+            showToast(`🔎 Pesquisando '${query}' direto no 99Freelas...`, 'info');
+            try {
+                const res = await fetch('/api/projects/quick-search', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ query: query, max_pages: 1 })
+                }).then(r => r.json());
+                if (res.success) {
+                    await fetchData();
+                    const feedFilterInput = document.getElementById('feed-search-input');
+                    if (feedFilterInput) feedFilterInput.value = query;
+                    feedPage = 1;
+                    applyFeedFilters();
+                    showToast(`✅ ${res.message}`, 'success');
+                } else {
+                    showToast(res.error || res.message || 'Falha na busca.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro na busca rápida: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🔎 Buscar no 99F'; }
+            }
+        }
+
+        async function importProjectByUrl() {
+            const input = document.getElementById('import-url-input');
+            const btn = document.getElementById('btn-import-url');
+            const url = (input?.value || '').trim();
+            if (!url || !url.includes('99freelas.com.br')) {
+                showToast('Cole um link válido de projeto do 99Freelas.', 'warning');
+                return;
+            }
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Lendo...'; }
+            showToast('🔗 Lendo página completa do 99Freelas e redigindo proposta com Gemini...', 'info');
+            try {
+                const res = await fetch('/api/projects/import-url', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ url: url, generate_proposal: true, style: 'equilibrada' })
+                }).then(r => r.json());
+                if (res.success) {
+                    if (input) input.value = '';
+                    await fetchData();
+                    showToast(`🎉 ${res.message}`, 'success');
+                    if (res.proposal_id) {
+                        switchTab('tab-proposals');
+                        switchProposalsSubTab('pending');
+                        openProposalModal(res.proposal_id);
+                    }
+                } else {
+                    showToast(res.error || 'Falha ao importar projeto.', 'error');
+                }
+            } catch (e) {
+                showToast('Erro ao importar URL: ' + e.message, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '⚡ Importar & Propor'; }
+            }
+        }
+
+        function toggleFeedChip(chipName) {
+            feedChips[chipName] = !feedChips[chipName];
+            const el = document.getElementById('chip-feed-' + chipName);
+            if (el) {
+                if (feedChips[chipName]) {
+                    el.className = "px-2.5 py-1 rounded-full bg-indigo-600/25 border border-indigo-400/60 text-indigo-100 font-semibold transition";
+                } else {
+                    el.className = "px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 hover:border-slate-600 transition";
+                }
+            }
+            feedPage = 1;
+            applyFeedFilters();
+        }
+
+        function changeFeedPage(delta) {
+            feedPage = Math.max(1, feedPage + delta);
+            applyFeedFilters();
+        }
+
         function renderProjectsTable(projects) {
             const tbody = document.getElementById('projects-table');
+            const counterEl = document.getElementById('feed-results-counter');
+            const pagBar = document.getElementById('feed-pagination-bar');
+            const pageInfo = document.getElementById('feed-page-info');
+            const btnPrev = document.getElementById('btn-feed-prev');
+            const btnNext = document.getElementById('btn-feed-next');
+
+            if (counterEl) counterEl.textContent = `${projects.length} projeto(s) encontrado(s)`;
+
             if (projects.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">Nenhum projeto encontrado para este filtro. Clique em <strong>⚡ Buscar Agora</strong> no Radar acima!</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">Nenhum projeto encontrado para este filtro. Use a <strong>🔎 Busca Instantânea</strong> acima ou clique em <strong>⚡ Buscar Agora</strong>!</td></tr>';
+                if (pagBar) pagBar.classList.add('hidden');
                 return;
             }
 
-            tbody.innerHTML = projects.slice(0, 60).map(p => {
+            const totalPages = Math.max(1, Math.ceil(projects.length / FEED_PER_PAGE));
+            if (feedPage > totalPages) feedPage = totalPages;
+            const start = (feedPage - 1) * FEED_PER_PAGE;
+            const pageItems = projects.slice(start, start + FEED_PER_PAGE);
+
+            if (pagBar) {
+                if (totalPages > 1) {
+                    pagBar.classList.remove('hidden');
+                    if (pageInfo) pageInfo.textContent = `Página ${feedPage} de ${totalPages} (${projects.length} projetos)`;
+                    if (btnPrev) btnPrev.disabled = feedPage <= 1;
+                    if (btnNext) btnNext.disabled = feedPage >= totalPages;
+                } else {
+                    pagBar.classList.add('hidden');
+                }
+            }
+
+            tbody.innerHTML = pageItems.map(p => {
                 const isSent = p.status === 'proposal_sent';
                 const isApproved = p.status === 'approved' || isSent;
                 const statusBadge = isSent
@@ -1666,23 +2256,58 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
         function applyFeedFilters() {
             const q = (document.getElementById('feed-search-input')?.value || '').trim().toLowerCase();
-            let filtered = allProjects;
+            const sortBy = document.getElementById('feed-sort-select')?.value || 'recent';
+            let filtered = [...allProjects];
+
             if (currentFeedFilter === 'approved') {
                 filtered = filtered.filter(p => p.status === 'approved' || p.status === 'proposal_sent');
             } else if (currentFeedFilter === 'rejected') {
                 filtered = filtered.filter(p => p.status === 'rejected');
             }
+
+            if (feedChips.fresh) {
+                const nowMs = Date.now();
+                filtered = filtered.filter(p => {
+                    const ts = Date.parse(p.published_at || p.first_seen_at || '');
+                    return !isNaN(ts) && (nowMs - ts) <= 7200 * 1000;
+                });
+            }
+            if (feedChips.lowcomp) {
+                filtered = filtered.filter(p => Number(p.proposals_count || 0) <= 5);
+            }
+            if (feedChips.exclusive) {
+                filtered = filtered.filter(p => !!p.is_exclusive);
+            }
+            if (feedChips.unproposed) {
+                const pendingIds = new Set(pendingProposals.map(x => String(x.project_id)));
+                filtered = filtered.filter(p => p.status !== 'proposal_sent' && !pendingIds.has(String(p.id)));
+            }
+
             if (q) {
                 filtered = filtered.filter(p => {
-                    const hay = `${p.title || ''} ${p.description || ''} ${p.reasons || ''} ${p.client_name || ''} ${(p.matched_tags || []).join(' ')}`.toLowerCase();
+                    const hay = `${p.title || ''} ${p.description || ''} ${p.reasons || ''} ${p.client_name || ''} ${(p.matched_tags || []).join(' ')} ${(p.skills_required || []).join(' ')}`.toLowerCase();
                     return hay.includes(q);
                 });
             }
+
+            if (sortBy === 'score') {
+                filtered.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+            } else if (sortBy === 'competition') {
+                filtered.sort((a, b) => Number(a.proposals_count || 0) - Number(b.proposals_count || 0));
+            } else if (sortBy === 'budget') {
+                const bVal = p => Number(p.budget_max || p.budget_min || 0);
+                filtered.sort((a, b) => bVal(b) - bVal(a));
+            } else if (sortBy === 'recent') {
+                const tVal = p => Date.parse(p.published_at || p.first_seen_at || '') || 0;
+                filtered.sort((a, b) => tVal(b) - tVal(a));
+            }
+
             renderProjectsTable(filtered);
         }
 
         function filterProjectsTable(type, btn) {
             currentFeedFilter = type;
+            feedPage = 1;
             document.querySelectorAll('.feed-filter-btn').forEach(b => {
                 b.className = "feed-filter-btn px-2.5 py-1 rounded-md text-xs text-slate-400 hover:text-white";
             });
@@ -1848,6 +2473,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                     closeProjectModal();
                     await fetchData();
                     switchTab('tab-proposals');
+                    switchProposalsSubTab('pending');
                     showToast(res.message || 'Proposta criada na Fila de Aprovação!', 'success');
                     if (res.proposal_id) {
                         openProposalModal(res.proposal_id);
@@ -2300,6 +2926,52 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                 btn.disabled = false;
                 btn.textContent = "✨ Gerar Resposta Consultiva com IA";
             }
+        }
+
+        function applySearchPreset(preset) {
+            const presets = {
+                python: {
+                    search_queries: 'python, automacao, script, api',
+                    categories: 'web-mobile-e-software',
+                    target_keywords: 'python, automacao, fastapi, api, script, backend, bot, scraping, dados, pandas',
+                    max_proposals: 15,
+                    min_budget: 120,
+                    label: '🐍 Python & Automação',
+                },
+                bots_ia: {
+                    search_queries: 'bot, whatsapp, telegram, ia, n8n, chatbot',
+                    categories: 'web-mobile-e-software',
+                    target_keywords: 'bot, chatbot, whatsapp, telegram, ia, llm, openai, gemini, n8n, automacao, agente',
+                    max_proposals: 15,
+                    min_budget: 150,
+                    label: '🤖 Bots, WhatsApp & IA',
+                },
+                scraping: {
+                    search_queries: 'scraping, crawler, playwright, planilha, integracao',
+                    categories: 'web-mobile-e-software, administracao-e-contabilidade',
+                    target_keywords: 'scraping, scraper, crawler, playwright, selenium, api, webhook, excel, pandas, extrair dados',
+                    max_proposals: 15,
+                    min_budget: 120,
+                    label: '🕷️ Scraping, APIs & Dados',
+                },
+                quickwins: {
+                    search_queries: 'ajuste, python, script, api, automacao',
+                    categories: 'web-mobile-e-software',
+                    target_keywords: 'python, script, automacao, ajuste, urgente, rapido, api, bot, correcao',
+                    max_proposals: 8,
+                    min_budget: 100,
+                    label: '⚡ Quick Wins (≤8 prop.)',
+                },
+            };
+            const p = presets[preset];
+            if (!p) return;
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+            setVal('filter-search-queries', p.search_queries);
+            setVal('filter-categories', p.categories);
+            setVal('filter-target-keywords', p.target_keywords);
+            setVal('filter-max-proposals', p.max_proposals);
+            setVal('filter-min-budget', p.min_budget);
+            showToast(`⚡ Preset "${p.label}" preenchido! Clique em "Salvar Filtros" ou "Salvar & Reavaliar Feed" para aplicar.`, 'info');
         }
 
         function toggleCategoryPreset(slug) {

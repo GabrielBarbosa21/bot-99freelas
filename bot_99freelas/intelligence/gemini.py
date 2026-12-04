@@ -377,6 +377,7 @@ class GeminiService:
         delivery_days: int,
         style: str = "equilibrada",
         technical_angle: str = "",
+        custom_instruction: str = "",
     ) -> Optional[str]:
         """Redige uma proposta comercial personalizada com IA Gemini para o 99Freelas (Card 8.3)."""
         if not self.is_configured():
@@ -432,6 +433,8 @@ class GeminiService:
         ]
         if technical_angle:
             prompt_parts.append(f"Ângulo técnico sugerido: {technical_angle}")
+        if custom_instruction and custom_instruction.strip():
+            prompt_parts.append(f"INSTRUÇÃO ESPECÍFICA DO FREELANCER (prioridade máxima): {custom_instruction.strip()}")
         prompt_parts.append("\nEscreva apenas o texto final da proposta pronto para enviar:")
 
         return self.call_gemini(

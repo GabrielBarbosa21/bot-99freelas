@@ -85,6 +85,14 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 10.4 (Proposta 4)**: Acompanhamento Real de `/my-proposals` (`proposals_tracker.py` atualizando Kanban/KPIs + alertas no Telegram) + Ajuste Rápido de Preço (`[💰 -15%]`, `[💰 +15%]`, `/preco` e `/propostas`).
 - [x] **Card 10.5 (Proposta 5)**: Modo Sniper por Frescor (`cp-datetime` no parser, bônus `+15/+8 pts` para recém-publicados, badge `🔥 há Xm` no Feed) + Calibragem de Filtros pelo Telegram (`/filtros`, `/blacklist`, `/busca`).
 
+---
+
+### 📌 Fase 11: Busca Ágil de Projetos & Central de Propostas
+- [x] **Card 11.1**: Correções de Precisão & Fluxo Base (orçamento "A combinar" sem fallback falso, atualização contínua de concorrência `proposals_count`, enriquecimento + anti-duplicidade na geração manual, preservação de frescor/skills no Reavaliar Feed, `get_status()` dinâmico e varredura paralela controlada `Semaphore=3`).
+- [x] **Card 11.2**: Busca Instantânea sob Demanda (`POST /api/projects/quick-search` + `/buscar <termo>` no Telegram), Importar Projeto por Link do 99Freelas (`POST /api/projects/import-url` + colar URL direto no Telegram), Feed Inteligente (ordenação, chips rápidos, paginação e filtros no `/feed` do Telegram) e Presets 1-clique na aba Filtros.
+- [x] **Card 11.3**: Central de Propostas Completa (`⏳ Pendentes`, `🚀 Enviadas & 99Freelas` com sync `/my-proposals`, `🗑️ Descartadas`), Modal de Revisão Turbinado (briefing visível, edição de preço e prazo, `-15%/+15%`, rascunho, copiar, contador `X/3000`, instrução livre para o Gemini, alerta de concorrência atualizada, limpeza em lote de saturadas) e comando `/prazo` no Telegram.
+- [x] **Card 11.4**: Suíte de Testes Automatizados da Fase 11 (`test_phase11_flow_improvements.py`) e validação completa sem regressões.
+
 
 
 

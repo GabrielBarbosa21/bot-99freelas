@@ -63,6 +63,7 @@ class ProposalGenerator:
         use_ai: Optional[bool] = None,
         style: str = "equilibrada",
         technical_angle: str = "",
+        custom_instruction: str = "",
     ) -> GeneratedProposal:
         estimate = pricing or self.pricing_calc.calculate(project)
         ctx = context or self.context_analyzer.analyze(project)
@@ -90,6 +91,7 @@ class ProposalGenerator:
                         delivery_days=estimate.delivery_days,
                         style=style,
                         technical_angle=technical_angle,
+                        custom_instruction=custom_instruction,
                     )
                     if ai_text and len(ai_text.strip()) >= 60:
                         return GeneratedProposal(

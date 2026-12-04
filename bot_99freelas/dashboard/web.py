@@ -155,6 +155,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/proposals/pending":
             self._send_json(db.get_pending_proposals())
 
+        elif path == "/api/proposals/history":
+            from urllib.parse import parse_qs
+            qs = parse_qs(parsed.query)
+            st_filter = (qs.get("status") or ["all"])[0].strip().lower()
+            if st_filter not in ("all", "sent", "rejected", "pending"):
+                st_filter = "all"
+            self._send_json(db.get_proposals_history(None if st_filter == "all" else st_filter))
+
         elif path == "/api/search/config":
             self._send_json(db.get_search_config())
 
@@ -318,7 +326,6 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(res, 200 if res.get("ok") else 400)
 
         elif parsed.path == "/api/projects/re-evaluate":
-            from bot_99freelas.models.project import Project, ClientProfile
             from bot_99freelas.filters.relevance import ProjectFilter
 
             use_ai = bool(data.get("use_ai", False))
@@ -331,17 +338,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 if pinfo.get("status") == "proposal_sent":
                     approved_cnt += 1
                     continue
-                proj_obj = Project(
-                    id=str(pid),
-                    url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{pid}",
-                    title=pinfo.get("title") or "Projeto 99Freelas",
-                    description=pinfo.get("description") or pinfo.get("title") or "",
-                    category=pinfo.get("category") or "Web, Mobile e Software",
-                    budget_min=pinfo.get("budget_min"),
-                    budget_max=pinfo.get("budget_max"),
-                    proposals_count=int(pinfo.get("proposals_count", 0)),
-                    client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-                )
+                proj_obj = db.build_project_from_dict(pinfo, project_id=str(pid))
                 ev = pf.evaluate(proj_obj, force_ai=use_ai)
                 new_status = "approved" if ev.accepted else "rejected"
                 if new_status == "approved":
@@ -369,8 +366,123 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "message": f"Reavaliação concluída: {approved_cnt} aprovados e {rejected_cnt} descartados.",
             })
 
+        elif parsed.path == "/api/projects/quick-search":
+            query = str(data.get("query", "") or "").strip()
+            try:
+                max_pages = max(1, min(3, int(data.get("max_pages", 1))))
+            except (TypeError, ValueError):
+                max_pages = 1
+            if not query:
+                self._send_json({"success": False, "error": "Informe um termo para pesquisar no 99Freelas."}, 400)
+                return
+            res = monitor_controller.trigger_quick_search(query, max_pages=max_pages)
+            self._send_json(res, 200 if res.get("success") else 400)
+
+        elif parsed.path == "/api/projects/import-url":
+            from bot_99freelas.crawler.parser import FreelasParser
+            from bot_99freelas.crawler.session import session_manager
+            from bot_99freelas.filters.relevance import ProjectFilter
+            from bot_99freelas.pricing.calculator import PricingCalculator
+            from bot_99freelas.proposals.generator import ProposalGenerator
+
+            raw_url = str(data.get("url", "") or "").strip()
+            generate_proposal = bool(data.get("generate_proposal", True))
+            style = str(data.get("style", "equilibrada") or "equilibrada").strip()
+
+            proj_obj, details = FreelasParser.fetch_project_from_url(
+                raw_url, cookie_header=session_manager.get_cookie_header() or ""
+            )
+            if not proj_obj:
+                self._send_json({"success": False, "error": details.get("error") or "URL inválida do 99Freelas."}, 400)
+                return
+
+            ev = ProjectFilter().evaluate(proj_obj, force_ai=True)
+            status = "approved" if ev.accepted else "rejected"
+            db.record_project(
+                project_id=proj_obj.id,
+                url=proj_obj.url,
+                title=proj_obj.title,
+                budget_min=proj_obj.budget_min,
+                budget_max=proj_obj.budget_max,
+                proposals_count=proj_obj.proposals_count,
+                client_name=proj_obj.client.name,
+                score=ev.score,
+                status="approved" if generate_proposal else status,
+                reasons="; ".join(ev.reasons),
+                description=proj_obj.description,
+                category=proj_obj.category,
+                matched_tags=ev.matched_tags,
+                warnings=ev.warnings,
+                ai_analysis=ev.ai_analysis,
+                skills_required=proj_obj.skills_required,
+                subcategory=details.get("subcategory", ""),
+                experience_level=details.get("experience_level", ""),
+                client_last_seen=details.get("client_last_seen", ""),
+                enriched=True,
+                published_at=proj_obj.published_at.isoformat() if proj_obj.published_at else None,
+                is_exclusive=proj_obj.is_exclusive,
+            )
+
+            prop_id = None
+            already_existed = False
+            prop_payload = None
+            used_gemini = False
+            if generate_proposal:
+                existing_pend = db.find_pending_proposal_for_project(proj_obj.id)
+                if existing_pend:
+                    prop_id = existing_pend["id"]
+                    already_existed = True
+                    prop_payload = existing_pend
+                else:
+                    pricing = PricingCalculator().calculate(proj_obj)
+                    tech_angle = (ev.ai_analysis or {}).get("technical_angle", "")
+                    proposal = ProposalGenerator(use_ai=True).generate(
+                        proj_obj,
+                        pricing=pricing,
+                        use_ai=True,
+                        style=style,
+                        technical_angle=tech_angle,
+                    )
+                    used_gemini = proposal.used_gemini
+                    prop_id = db.record_proposal(
+                        project_id=proj_obj.id,
+                        price=proposal.price,
+                        delivery_days=proposal.delivery_days,
+                        proposal_text=proposal.text,
+                        status="pending_approval",
+                    )
+                    prop_payload = {
+                        "id": prop_id,
+                        "project_id": proj_obj.id,
+                        "project_title": proj_obj.title,
+                        "price": proposal.price,
+                        "delivery_days": proposal.delivery_days,
+                        "proposal_text": proposal.text,
+                    }
+
+            monitor_controller.add_log(
+                f"🔗 Projeto importado por link: '{proj_obj.title}' (Score {ev.score:.0f}/100)"
+                + (f" — Proposta #{prop_id} pronta!" if prop_id else "")
+            )
+            self._send_json({
+                "success": True,
+                "project": db.get_project(proj_obj.id),
+                "proposal_id": prop_id,
+                "already_existed": already_existed,
+                "used_gemini": used_gemini,
+                "proposal": prop_payload,
+                "message": (
+                    f"Projeto importado! Proposta #{prop_id} já estava na Fila de Aprovação."
+                    if already_existed
+                    else (
+                        f"Projeto importado e proposta #{prop_id} gerada com IA!"
+                        if prop_id
+                        else f"Projeto '{proj_obj.title}' importado para o Feed (Score {ev.score:.0f}/100)!"
+                    )
+                ),
+            })
+
         elif parsed.path == "/api/projects/analyze-ai":
-            from bot_99freelas.models.project import Project, ClientProfile
             from bot_99freelas.filters.relevance import ProjectFilter
 
             project_id = str(data.get("project_id", "")).strip()
@@ -379,18 +491,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
                 return
 
-            proj_obj = Project(
-                id=project_id,
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                skills_required=pinfo.get("skills_required") or [],
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            proj_obj = db.build_project_from_dict(pinfo, project_id=project_id)
             # Enriquecimento automático da página completa antes da análise Gemini (Card 10.2)
             extra_details = {}
             if not pinfo.get("enriched"):
@@ -434,28 +535,63 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             })
 
         elif parsed.path == "/api/projects/create-proposal":
-            from bot_99freelas.models.project import Project, ClientProfile
             from bot_99freelas.pricing.calculator import PricingCalculator
             from bot_99freelas.proposals.generator import ProposalGenerator
 
             project_id = str(data.get("project_id", "")).strip()
             style = str(data.get("style", "equilibrada") or "equilibrada").strip()
+            force_new = bool(data.get("force_new", False))
             pinfo = db.get_project(project_id)
             if not pinfo:
                 self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
                 return
 
-            proj_obj = Project(
-                id=project_id,
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            # Anti-duplicidade: se já existe proposta pendente para este projeto, reutiliza (Card 11.1)
+            if not force_new:
+                existing_pending = db.find_pending_proposal_for_project(project_id)
+                if existing_pending:
+                    self._send_json({
+                        "success": True,
+                        "already_existed": True,
+                        "proposal_id": existing_pending["id"],
+                        "used_gemini": False,
+                        "proposal": {
+                            "id": existing_pending["id"],
+                            "project_id": project_id,
+                            "project_title": pinfo.get("title") or "Projeto 99Freelas",
+                            "price": existing_pending.get("price"),
+                            "delivery_days": existing_pending.get("delivery_days"),
+                            "proposal_text": existing_pending.get("proposal_text"),
+                        },
+                        "message": f"Já existe a Proposta #{existing_pending['id']} pendente para este projeto — abrindo para revisão!",
+                    })
+                    return
+
+            proj_obj = db.build_project_from_dict(pinfo, project_id=project_id)
+            # Enriquecimento automático da página completa antes de redigir a proposta (Card 11.1)
+            if not pinfo.get("enriched"):
+                try:
+                    from bot_99freelas.crawler.parser import FreelasParser
+                    from bot_99freelas.crawler.session import session_manager
+                    proj_obj, extra_details = FreelasParser.fetch_and_enrich_project(
+                        proj_obj, cookie_header=session_manager.get_cookie_header() or ""
+                    )
+                    if extra_details:
+                        db.update_project(project_id, {
+                            "description": proj_obj.description,
+                            "skills_required": proj_obj.skills_required,
+                            "category": proj_obj.category,
+                            "proposals_count": proj_obj.proposals_count,
+                            "budget_min": proj_obj.budget_min,
+                            "budget_max": proj_obj.budget_max,
+                            "subcategory": extra_details.get("subcategory", ""),
+                            "experience_level": extra_details.get("experience_level", ""),
+                            "client_last_seen": extra_details.get("client_last_seen", ""),
+                            "enriched": True,
+                        })
+                except Exception:
+                    pass
+
             pricing = PricingCalculator().calculate(proj_obj)
             tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
             proposal = ProposalGenerator(use_ai=True).generate(
@@ -502,6 +638,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             )
             self._send_json({
                 "success": True,
+                "already_existed": False,
                 "proposal_id": prop_id,
                 "used_gemini": proposal.used_gemini,
                 "proposal": {
@@ -516,13 +653,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             })
 
         elif parsed.path == "/api/proposals/regenerate":
-            from bot_99freelas.models.project import Project, ClientProfile
             from bot_99freelas.pricing.calculator import PricingEstimate
             from bot_99freelas.proposals.generator import ProposalGenerator
             from bot_99freelas.intelligence.gemini import gemini_service
 
             prop_id_raw = data.get("proposal_id")
             style = str(data.get("style", "equilibrada") or "equilibrada").strip()
+            custom_instruction = str(data.get("custom_instruction", "") or "").strip()
             try:
                 prop_id = int(prop_id_raw)
             except (TypeError, ValueError):
@@ -540,19 +677,12 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
             proj_id = str(target_prop.get("project_id", ""))
             pinfo = db.get_project(proj_id) or {}
-            proj_obj = Project(
-                id=proj_id or f"prop-{prop_id}",
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            proj_obj = db.build_project_from_dict(pinfo, project_id=proj_id or f"prop-{prop_id}")
             cur_price = float(data.get("price") or target_prop.get("price") or 200.0)
-            cur_days = int(target_prop.get("delivery_days") or 2)
+            try:
+                cur_days = max(1, int(data.get("delivery_days") or target_prop.get("delivery_days") or 2))
+            except (TypeError, ValueError):
+                cur_days = int(target_prop.get("delivery_days") or 2)
             est = PricingEstimate(
                 suggested_price=cur_price,
                 standard_price=round(cur_price * 1.2, 2),
@@ -569,15 +699,60 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 use_ai=True,
                 style=style,
                 technical_angle=tech_angle,
+                custom_instruction=custom_instruction,
             )
-            db.update_proposal_text(prop_id, regen.text, price=cur_price)
+            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days)
             self._send_json({
                 "success": True,
                 "proposal_id": prop_id,
                 "proposal_text": regen.text,
+                "price": cur_price,
+                "delivery_days": cur_days,
                 "used_gemini": regen.used_gemini,
                 "style": style,
                 "ai_error": gemini_service.last_error if not regen.used_gemini else "",
+            })
+
+        elif parsed.path == "/api/proposals/save-draft":
+            prop_id_raw = data.get("proposal_id")
+            try:
+                prop_id = int(prop_id_raw)
+            except (TypeError, ValueError):
+                self._send_json({"success": False, "error": "ID da proposta inválido."}, 400)
+                return
+            edited_text = str(data.get("edited_text", "") or "").strip()
+            if not edited_text:
+                self._send_json({"success": False, "error": "O texto da proposta não pode ficar vazio."}, 400)
+                return
+            price = data.get("price")
+            delivery_days = data.get("delivery_days")
+            try:
+                price_val = float(price) if price is not None and str(price).strip() != "" else None
+            except (TypeError, ValueError):
+                price_val = None
+            try:
+                days_val = int(delivery_days) if delivery_days is not None and str(delivery_days).strip() != "" else None
+            except (TypeError, ValueError):
+                days_val = None
+            ok, msg = db.update_proposal_text(prop_id, edited_text, price=price_val, delivery_days=days_val)
+            self._send_json({"success": ok, "message": msg}, 200 if ok else 404)
+
+        elif parsed.path == "/api/proposals/cleanup-saturated":
+            max_prop = data.get("max_proposals")
+            try:
+                max_prop_int = int(max_prop) if max_prop is not None else None
+            except (TypeError, ValueError):
+                max_prop_int = None
+            res = db.cleanup_saturated_pending_proposals(max_proposals=max_prop_int)
+            removed = res["removed_count"]
+            self._send_json({
+                "success": True,
+                **res,
+                "message": (
+                    f"{removed} proposta(s) saturada(s) (> {res['max_proposals']} prop.) descartadas sem gastar conexão!"
+                    if removed > 0
+                    else f"Nenhuma proposta pendente acima de {res['max_proposals']} concorrentes."
+                ),
             })
 
         elif parsed.path == "/api/auth/login":
@@ -713,7 +888,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
             edited_text = data.get("edited_text")
             price = data.get("price")
-            success, msg = db.approve_proposal(prop_id, edited_text, price)
+            delivery_days = data.get("delivery_days")
+            success, msg = db.approve_proposal(
+                prop_id,
+                edited_text,
+                price,
+                delivery_days=delivery_days,
+            )
             self._send_json({"success": success, "message": msg}, 200 if success else 400)
 
         elif parsed.path == "/api/proposals/reject":

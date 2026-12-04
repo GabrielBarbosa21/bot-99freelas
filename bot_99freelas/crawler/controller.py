@@ -189,6 +189,19 @@ class MonitorController:
             self._scan_in_progress = False
             self._manual_scan_lock.release()
 
+    def trigger_quick_search(self, query: str, max_pages: int = 1) -> Dict[str, Any]:
+        """Dispara uma busca sob demanda no 99Freelas por termo (Card 11.2)."""
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return {"success": False, "message": "Informe um termo para pesquisar no 99Freelas.", "projects": []}
+        try:
+            monitor_instance = self._create_monitor(self._interval_seconds)
+            return asyncio.run(monitor_instance.quick_search(clean_q, max_pages=max_pages))
+        except Exception as e:
+            self._last_error = str(e)
+            self.add_log(f"❌ Erro na busca rápida '{clean_q}': {e}")
+            return {"success": False, "message": f"Erro ao buscar '{clean_q}' no 99Freelas: {e}", "projects": []}
+
     def get_health(self) -> Dict[str, Any]:
         """Retorna resumo de saúde para /health (Docker, Render, UptimeRobot e Supervisor)."""
         running = self.is_running
@@ -215,6 +228,7 @@ class MonitorController:
         next_scan_in = 0
         if self.is_running and self._next_scan_ts:
             next_scan_in = max(0, int(self._next_scan_ts - time.time()))
+        auto_cfg = db.get_auto_submit_config()
         return {
             "active": self.is_running,
             "running": self.is_running,
@@ -230,8 +244,8 @@ class MonitorController:
             "search_config": db.get_search_config(),
             "connections_used": connections_today,
             "max_connections": db.get_max_connections_per_day(),
-            "auto_submit_enabled": settings.AUTO_SUBMIT_ENABLED,
-            "auto_submit_min_score": settings.AUTO_SUBMIT_MIN_SCORE,
+            "auto_submit_enabled": auto_cfg["enabled"],
+            "auto_submit_min_score": auto_cfg["min_score"],
             "proposal_dry_run": settings.PROPOSAL_DRY_RUN,
             "mode": "DRY-RUN" if settings.PROPOSAL_DRY_RUN else "LIVE",
             "session_valid": session_health["valid"],

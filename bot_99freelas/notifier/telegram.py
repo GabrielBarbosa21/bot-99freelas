@@ -1,6 +1,7 @@
 """Copiloto Interativo via Telegram em Tempo Real (Card 2.3 & Fase 9 - Cards 9.1 e 9.2)."""
 
 import os
+import re
 import json
 import html
 import logging
@@ -546,42 +547,85 @@ class TelegramNotifier:
         }
         return text, kb
 
-    def _build_feed_response(self, page: int = 0) -> tuple[str, Dict[str, Any]]:
+    def _build_feed_response(self, page: int = 0, filter_mode: str = "all") -> tuple[str, Dict[str, Any]]:
         projs = list(db._data.get("projects", {}).values())
         projs.reverse()
         if not projs:
             return (
-                "📡 <b>Feed vazio no momento.</b>\nToque em <b>⚡ Buscar Agora</b> para varrer o 99Freelas!",
+                "📡 <b>Feed vazio no momento.</b>\nToque em <b>⚡ Buscar Agora</b> ou digite <code>/buscar python</code>!",
                 self.main_menu_keyboard(),
             )
+
+        mode = filter_mode if filter_mode in ("all", "approved", "low", "fresh") else "all"
+        filtered = projs
+        if mode == "approved":
+            filtered = [p for p in projs if p.get("status") in ("approved", "proposal_sent")]
+        elif mode == "low":
+            filtered = [p for p in projs if int(p.get("proposals_count") or 0) <= 5]
+        elif mode == "fresh":
+            from datetime import datetime as _dt
+            now_dt = _dt.now()
+            fresh_list = []
+            for p in projs:
+                raw_pub = p.get("published_at")
+                if raw_pub:
+                    try:
+                        dt = _dt.fromisoformat(str(raw_pub))
+                        if (now_dt - dt).total_seconds() <= 7200:
+                            fresh_list.append(p)
+                    except Exception:
+                        pass
+            filtered = fresh_list
+
+        filter_labels = {
+            "all": "Todos",
+            "approved": "✅ Aprovados",
+            "low": "👥 ≤5 prop.",
+            "fresh": "🔥 Recentes (<2h)",
+        }
+
         per_page = 5
-        total_pages = max(1, (len(projs) + per_page - 1) // per_page)
+        total_pages = max(1, (len(filtered) + per_page - 1) // per_page)
         page = max(0, min(page, total_pages - 1))
         start = page * per_page
-        slice_projs = projs[start : start + per_page]
+        slice_projs = filtered[start : start + per_page]
 
-        lines = [f"📡 <b>FEED DE PROJETOS</b> <i>(Pág. {page + 1}/{total_pages} • {len(projs)} no total)</i>\n"]
-        kb_rows: List[List[Dict[str, Any]]] = []
-        for idx, p in enumerate(slice_projs, start + 1):
-            pid = str(p.get("id", ""))
-            st_icon = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
-            excl_tag = " ⭐Pro" if p.get("is_exclusive") else ""
-            short_title = (p.get("title") or "Projeto")[:44]
-            lines.append(
-                f"{idx}. {st_icon}{excl_tag} <b>{_esc(short_title)}</b>\n"
-                f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100"
-            )
-            kb_rows.append([
-                {"text": f"{idx}. {st_icon} {short_title[:36]}", "callback_data": f"projview:{pid}:{page}"},
-            ])
+        lines = [
+            f"📡 <b>FEED DE PROJETOS — {filter_labels[mode]}</b> "
+            f"<i>(Pág. {page + 1}/{total_pages} • {len(filtered)} projetos)</i>\n"
+        ]
+        kb_rows: List[List[Dict[str, Any]]] = [
+            [
+                {"text": ("• Todos •" if mode == "all" else "Todos"), "callback_data": "feedpage:0:all"},
+                {"text": ("• ✅ Aprov •" if mode == "approved" else "✅ Aprov"), "callback_data": "feedpage:0:approved"},
+                {"text": ("• 👥 ≤5 •" if mode == "low" else "👥 ≤5"), "callback_data": "feedpage:0:low"},
+                {"text": ("• 🔥 2h •" if mode == "fresh" else "🔥 2h"), "callback_data": "feedpage:0:fresh"},
+            ]
+        ]
+
+        if not slice_projs:
+            lines.append("<i>Nenhum projeto neste filtro agora. Troque o filtro acima ou use <code>/buscar termo</code>!</i>")
+        else:
+            for idx, p in enumerate(slice_projs, start + 1):
+                pid = str(p.get("id", ""))
+                st_icon = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
+                excl_tag = " ⭐Pro" if p.get("is_exclusive") else ""
+                short_title = (p.get("title") or "Projeto")[:44]
+                lines.append(
+                    f"{idx}. {st_icon}{excl_tag} <b>{_esc(short_title)}</b>\n"
+                    f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100"
+                )
+                kb_rows.append([
+                    {"text": f"{idx}. {st_icon} {short_title[:36]}", "callback_data": f"projview:{pid}:{page}"},
+                ])
 
         if total_pages > 1:
             prev_p = (page - 1) % total_pages
             next_p = (page + 1) % total_pages
             kb_rows.append([
-                {"text": "◀ Anterior", "callback_data": f"feedpage:{prev_p}"},
+                {"text": "◀ Anterior", "callback_data": f"feedpage:{prev_p}:{mode}"},
                 {"text": f"{page + 1}/{total_pages}", "callback_data": "noop"},
-                {"text": "Próxima ▶", "callback_data": f"feedpage:{next_p}"},
+                {"text": "Próxima ▶", "callback_data": f"feedpage:{next_p}:{mode}"},
             ])
         kb_rows.append([
             {"text": "⚡ Buscar Agora", "callback_data": "cmd:buscar"},
@@ -993,6 +1037,110 @@ class TelegramNotifier:
             self.send_message_sync(f"{'💰' if ok else '❌'} {_esc(msg)}", chat_id=chat_id, force=True)
             return {"ok": ok, "command": "preco", "price": updated_price}
 
+        if cmd in ("/prazo", "prazo"):
+            if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit():
+                self.send_message_sync("⚠️ Use: <code>/prazo &lt;id_proposta&gt; &lt;dias&gt;</code> (ex.: <code>/prazo 2 5</code>)", chat_id=chat_id, force=True)
+                return {"ok": False, "command": "prazo"}
+            prop_id = int(parts[1])
+            new_days = int(parts[2])
+            ok, msg, updated_days = db.update_proposal_delivery_days(prop_id, new_days)
+            self.send_message_sync(f"{'⏱️' if ok else '❌'} {_esc(msg)}", chat_id=chat_id, force=True)
+            return {"ok": ok, "command": "prazo", "delivery_days": updated_days}
+
+        # Importar projeto direto por URL do 99Freelas (colando o link ou usando /importar <url>) — Card 11.2
+        url_match = re.search(r"https?://(?:www\.)?99freelas\.com\.br/project(?:/bid)?/[^\s]+", raw_text, re.I)
+        if cmd in ("/importar", "/link") or url_match:
+            target_url = url_match.group(0) if url_match else (parts[1] if len(parts) >= 2 else "")
+            if not target_url:
+                self.send_message_sync(
+                    "⚠️ Cole o link de um projeto do 99Freelas!\nExemplo: <code>https://www.99freelas.com.br/project/meu-projeto-123456</code>",
+                    chat_id=chat_id,
+                    force=True,
+                )
+                return {"ok": False, "command": "importar"}
+            self.send_message_sync("🔗 Lendo página do projeto no 99Freelas e preparando proposta com Gemini...", chat_id=chat_id, force=True)
+            from bot_99freelas.crawler.parser import FreelasParser
+            from bot_99freelas.crawler.session import session_manager
+            from bot_99freelas.filters.relevance import ProjectFilter
+            from bot_99freelas.pricing.calculator import PricingCalculator
+            from bot_99freelas.proposals.generator import ProposalGenerator
+
+            proj_obj, details = FreelasParser.fetch_project_from_url(
+                target_url, cookie_header=session_manager.get_cookie_header() or ""
+            )
+            if not proj_obj:
+                self.send_message_sync(f"❌ {_esc(details.get('error') or 'Não foi possível ler este link.')}", chat_id=chat_id, force=True)
+                return {"ok": False, "command": "importar"}
+
+            ev = ProjectFilter().evaluate(proj_obj, force_ai=True)
+            db.record_project(
+                project_id=proj_obj.id,
+                url=proj_obj.url,
+                title=proj_obj.title,
+                budget_min=proj_obj.budget_min,
+                budget_max=proj_obj.budget_max,
+                proposals_count=proj_obj.proposals_count,
+                client_name=proj_obj.client.name,
+                score=ev.score,
+                status="approved",
+                reasons="; ".join(ev.reasons),
+                description=proj_obj.description,
+                category=proj_obj.category,
+                matched_tags=ev.matched_tags,
+                warnings=ev.warnings,
+                ai_analysis=ev.ai_analysis,
+                skills_required=proj_obj.skills_required,
+                subcategory=details.get("subcategory", ""),
+                experience_level=details.get("experience_level", ""),
+                client_last_seen=details.get("client_last_seen", ""),
+                enriched=True,
+                published_at=proj_obj.published_at.isoformat() if proj_obj.published_at else None,
+                is_exclusive=proj_obj.is_exclusive,
+            )
+            existing_pend = db.find_pending_proposal_for_project(proj_obj.id)
+            if existing_pend:
+                prop_id = existing_pend["id"]
+                p_price = float(existing_pend.get("price") or 0.0)
+                p_days = int(existing_pend.get("delivery_days") or 2)
+                p_text = existing_pend.get("proposal_text") or ""
+                used_gem = False
+            else:
+                pricing = PricingCalculator().calculate(proj_obj)
+                tech_angle = (ev.ai_analysis or {}).get("technical_angle", "")
+                proposal = ProposalGenerator(use_ai=True).generate(
+                    proj_obj, pricing=pricing, use_ai=True, technical_angle=tech_angle
+                )
+                prop_id = db.record_proposal(
+                    project_id=proj_obj.id,
+                    price=proposal.price,
+                    delivery_days=proposal.delivery_days,
+                    proposal_text=proposal.text,
+                    status="pending_approval",
+                )
+                p_price, p_days, p_text, used_gem = proposal.price, proposal.delivery_days, proposal.text, proposal.used_gemini
+
+            msg_prop = self.format_proposal_message(
+                title=proj_obj.title,
+                client_name=proj_obj.client.name,
+                budget_min=proj_obj.budget_min,
+                budget_max=proj_obj.budget_max,
+                proposals_count=proj_obj.proposals_count,
+                price=p_price,
+                delivery_days=p_days,
+                proposal_text=p_text,
+                prop_id=prop_id,
+                score=ev.score,
+                project_url=proj_obj.url,
+                used_gemini=used_gem,
+            )
+            self.send_message_sync(
+                msg_prop,
+                chat_id=chat_id,
+                reply_markup=self.proposal_keyboard(prop_id, proj_obj.url),
+                force=True,
+            )
+            return {"ok": True, "command": "importar", "project_id": proj_obj.id, "proposal_id": prop_id}
+
         if cmd in ("/blacklist", "/busca") and len(parts) >= 3:
             action = parts[1].lower()
             term = " ".join(parts[2:]).strip().lower()
@@ -1043,8 +1191,36 @@ class TelegramNotifier:
             return {"ok": True, "command": "modo"}
 
         if cmd in ("/buscar", "buscar"):
-            self.send_message_sync("⚡ Varrendo oportunidades agora no 99Freelas...", chat_id=chat_id, force=True)
             from bot_99freelas.crawler.controller import monitor_controller
+            if len(parts) >= 2:
+                term = " ".join(parts[1:]).strip()
+                self.send_message_sync(f"🔎 Buscando <b>{_esc(term)}</b> direto no 99Freelas...", chat_id=chat_id, force=True)
+                res = monitor_controller.trigger_quick_search(term, max_pages=1)
+                found_projs = res.get("projects") or []
+                lines = [
+                    f"{'✅' if res.get('success') else '⚠️'} <b>{_esc(res.get('message', 'Busca concluída'))}</b>\n"
+                ]
+                kb_rows: List[List[Dict[str, Any]]] = []
+                for idx, p in enumerate(found_projs[:5], 1):
+                    pid = str(p.get("id", ""))
+                    st_ic = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
+                    short_t = (p.get("title") or "Projeto")[:44]
+                    lines.append(
+                        f"{idx}. {st_ic} <b>{_esc(short_t)}</b>\n"
+                        f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100"
+                    )
+                    kb_rows.append([
+                        {"text": f"{idx}. {st_ic} {short_t[:36]}", "callback_data": f"projview:{pid}:0"}
+                    ])
+                kb_rows.append([
+                    {"text": "📡 Ver Feed", "callback_data": "cmd:feed"},
+                    {"text": "📋 Ver Fila", "callback_data": "cmd:fila"},
+                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                ])
+                self.send_message_sync("\n".join(lines), chat_id=chat_id, reply_markup={"inline_keyboard": kb_rows}, force=True)
+                return {"ok": True, "command": "buscar", "query": term}
+
+            self.send_message_sync("⚡ Varrendo oportunidades agora no 99Freelas...", chat_id=chat_id, force=True)
             res = monitor_controller.trigger_scan_now()
             msg = f"{'✅' if res.get('success') else '⚠️'} <b>{_esc(res.get('message', 'Concluído'))}</b>"
             self.send_message_sync(
@@ -1076,14 +1252,14 @@ class TelegramNotifier:
         help_text = (
             "🤖 <b>Comandos do Bot 99Freelas:</b>\n\n"
             "• /menu — Painel de botões rápidos\n"
-            "• /status — Monitor, modo LIVE/DRY-RUN e filtros ativos\n"
+            "• /buscar ou <code>/buscar n8n</code> — Varredura completa ou busca por termo\n"
+            "• <b>Cole qualquer link do 99Freelas</b> — Importa e gera proposta na hora!\n"
+            "• /feed — Últimos projetos (com filtros rápidos)\n"
             "• /fila — Propostas aguardando aprovação\n"
-            "• /feed — Últimos projetos encontrados\n"
-            "• /buscar — Disparar varredura imediata\n"
-            "• /logs — Ver o que o bot está fazendo agora\n"
-            "• /resumo — Relatório da última hora\n"
-            "• /modo — Alternar LIVE vs DRY-RUN\n"
-            "• /aprovar &lt;id&gt; ou /descartar &lt;id&gt;"
+            "• /preco &lt;id&gt; &lt;valor&gt; ou /prazo &lt;id&gt; &lt;dias&gt;\n"
+            "• /propostas — Acompanhar propostas enviadas\n"
+            "• /chat — Conversas reais com clientes\n"
+            "• /filtros, /status, /logs, /resumo, /modo"
         )
         self.send_message_sync(help_text, chat_id=chat_id, reply_markup=self.main_menu_keyboard(), force=True)
         return {"ok": True, "command": "ajuda"}
@@ -1135,20 +1311,22 @@ class TelegramNotifier:
                 self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "callback": data, "conversation_id": conv_id}
 
-        # Paginação in-place do Feed (feedpage:<page>)
+        # Paginação e filtros in-place do Feed (feedpage:<page>[:<mode>])
         if data.startswith("feedpage:"):
+            parts_fp = data.split(":")
             try:
-                page = int(data.split(":", 1)[1])
-            except ValueError:
+                page = int(parts_fp[1])
+            except (IndexError, ValueError):
                 page = 0
+            f_mode = parts_fp[2] if len(parts_fp) > 2 else "all"
             if cq_id:
                 self.answer_callback_query(cq_id, f"Feed pág. {page + 1}")
-            text, kb = self._build_feed_response(page=page)
+            text, kb = self._build_feed_response(page=page, filter_mode=f_mode)
             if msg_id:
                 self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
             else:
                 self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
-            return {"ok": True, "callback": data, "page": page}
+            return {"ok": True, "callback": data, "page": page, "filter_mode": f_mode}
 
         # Visualizar 1 projeto específico no mesmo card (projview:<proj_id>[:<page>])
         if data.startswith("projview:"):
@@ -1291,17 +1469,7 @@ class TelegramNotifier:
                 return {"ok": False}
             proj_id = str(target.get("project_id", ""))
             pinfo = db.get_project(proj_id) or {}
-            proj_obj = Project(
-                id=proj_id or f"prop-{prop_id}",
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            proj_obj = db.build_project_from_dict(pinfo, project_id=proj_id or f"prop-{prop_id}")
             from bot_99freelas.pricing.calculator import PricingEstimate
             from bot_99freelas.proposals.generator import ProposalGenerator
             cur_price = float(target.get("price") or 200.0)
@@ -1315,8 +1483,11 @@ class TelegramNotifier:
                 delivery_days=cur_days,
                 pricing_rationale="Refino via Telegram",
             )
-            regen = ProposalGenerator(use_ai=True).generate(proj_obj, pricing=est, use_ai=True, style=style)
-            db.update_proposal_text(prop_id, regen.text, price=cur_price)
+            tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
+            regen = ProposalGenerator(use_ai=True).generate(
+                proj_obj, pricing=est, use_ai=True, style=style, technical_angle=tech_angle
+            )
+            db.update_proposal_text(prop_id, regen.text, price=cur_price, delivery_days=cur_days)
             pending = db.get_pending_proposals()
             fila_idx = next((i for i, x in enumerate(pending) if x.get("id") == prop_id), None)
             new_msg = self.format_proposal_message(
@@ -1351,17 +1522,23 @@ class TelegramNotifier:
                 self.send_message_sync("❌ Projeto não encontrado.", chat_id=chat_id, force=True)
                 return {"ok": False}
             from bot_99freelas.filters.relevance import ProjectFilter
-            proj_obj = Project(
-                id=proj_id,
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            proj_obj = db.build_project_from_dict(pinfo, project_id=proj_id)
+            if not pinfo.get("enriched"):
+                try:
+                    from bot_99freelas.crawler.parser import FreelasParser
+                    from bot_99freelas.crawler.session import session_manager
+                    proj_obj, extra_details = FreelasParser.fetch_and_enrich_project(
+                        proj_obj, cookie_header=session_manager.get_cookie_header() or ""
+                    )
+                    if extra_details:
+                        db.update_project(proj_id, {
+                            "description": proj_obj.description,
+                            "skills_required": proj_obj.skills_required,
+                            "proposals_count": proj_obj.proposals_count,
+                            "enriched": True,
+                        })
+                except Exception:
+                    pass
             ev = ProjectFilter().evaluate(proj_obj, force_ai=True)
             db.update_project(proj_id, {
                 "score": ev.score,
@@ -1405,42 +1582,61 @@ class TelegramNotifier:
             if not pinfo:
                 self.send_message_sync("❌ Projeto não encontrado.", chat_id=chat_id, force=True)
                 return {"ok": False}
-            from bot_99freelas.pricing.calculator import PricingCalculator
-            from bot_99freelas.proposals.generator import ProposalGenerator
-            proj_obj = Project(
-                id=proj_id,
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or pinfo.get("title") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
-            pricing = PricingCalculator().calculate(proj_obj)
-            tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
-            proposal = ProposalGenerator(use_ai=True).generate(proj_obj, pricing=pricing, use_ai=True, technical_angle=tech_angle)
-            prop_id = db.record_proposal(
-                project_id=proj_id,
-                price=proposal.price,
-                delivery_days=proposal.delivery_days,
-                proposal_text=proposal.text,
-                status="pending_approval",
-            )
+            existing_pend = db.find_pending_proposal_for_project(proj_id)
+            proj_obj = db.build_project_from_dict(pinfo, project_id=proj_id)
+            if existing_pend:
+                prop_id = existing_pend["id"]
+                p_price = float(existing_pend.get("price") or 0.0)
+                p_days = int(existing_pend.get("delivery_days") or 2)
+                p_text = existing_pend.get("proposal_text") or ""
+                used_gem = False
+            else:
+                if not pinfo.get("enriched"):
+                    try:
+                        from bot_99freelas.crawler.parser import FreelasParser
+                        from bot_99freelas.crawler.session import session_manager
+                        proj_obj, extra_details = FreelasParser.fetch_and_enrich_project(
+                            proj_obj, cookie_header=session_manager.get_cookie_header() or ""
+                        )
+                        if extra_details:
+                            db.update_project(proj_id, {
+                                "description": proj_obj.description,
+                                "skills_required": proj_obj.skills_required,
+                                "proposals_count": proj_obj.proposals_count,
+                                "budget_min": proj_obj.budget_min,
+                                "budget_max": proj_obj.budget_max,
+                                "enriched": True,
+                            })
+                    except Exception:
+                        pass
+                from bot_99freelas.pricing.calculator import PricingCalculator
+                from bot_99freelas.proposals.generator import ProposalGenerator
+                pricing = PricingCalculator().calculate(proj_obj)
+                tech_angle = (pinfo.get("ai_analysis") or {}).get("technical_angle", "")
+                proposal = ProposalGenerator(use_ai=True).generate(
+                    proj_obj, pricing=pricing, use_ai=True, technical_angle=tech_angle
+                )
+                prop_id = db.record_proposal(
+                    project_id=proj_id,
+                    price=proposal.price,
+                    delivery_days=proposal.delivery_days,
+                    proposal_text=proposal.text,
+                    status="pending_approval",
+                )
+                p_price, p_days, p_text, used_gem = proposal.price, proposal.delivery_days, proposal.text, proposal.used_gemini
             msg = self.format_proposal_message(
                 title=proj_obj.title,
                 client_name=proj_obj.client.name,
                 budget_min=proj_obj.budget_min,
                 budget_max=proj_obj.budget_max,
                 proposals_count=proj_obj.proposals_count,
-                price=proposal.price,
-                delivery_days=proposal.delivery_days,
-                proposal_text=proposal.text,
+                price=p_price,
+                delivery_days=p_days,
+                proposal_text=p_text,
                 prop_id=prop_id,
                 score=float(pinfo.get("score") or 0.0),
                 project_url=proj_obj.url,
-                used_gemini=proposal.used_gemini,
+                used_gemini=used_gem,
             )
             kb = self.proposal_keyboard(prop_id, proj_obj.url)
             if msg_id:
@@ -1518,17 +1714,7 @@ class TelegramNotifier:
                 for pid, pinfo in list(db._data.get("projects", {}).items()):
                     if pinfo.get("status") == "proposal_sent":
                         continue
-                    proj_obj = Project(
-                        id=str(pid),
-                        url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{pid}",
-                        title=pinfo.get("title") or "Projeto",
-                        description=pinfo.get("description") or pinfo.get("title") or "",
-                        category=pinfo.get("category") or "Web",
-                        budget_min=pinfo.get("budget_min"),
-                        budget_max=pinfo.get("budget_max"),
-                        proposals_count=int(pinfo.get("proposals_count", 0)),
-                        client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-                    )
+                    proj_obj = db.build_project_from_dict(pinfo, project_id=str(pid))
                     ev = pf.evaluate(proj_obj, force_ai=False)
                     if ev.accepted:
                         app_cnt += 1

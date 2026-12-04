@@ -175,6 +175,36 @@ class Database:
         self._save()
         return dict(proj)
 
+    def build_project_from_dict(self, pinfo: Dict[str, Any], project_id: str = "") -> Any:
+        """Reconstrói um objeto Project completo a partir do registro salvo no banco (preservando frescor e skills)."""
+        from bot_99freelas.models.project import Project, ClientProfile
+
+        pid = str(project_id or pinfo.get("id") or "")
+        pub_dt = None
+        raw_pub = pinfo.get("published_at")
+        if isinstance(raw_pub, datetime):
+            pub_dt = raw_pub
+        elif isinstance(raw_pub, str) and raw_pub.strip():
+            try:
+                pub_dt = datetime.fromisoformat(raw_pub.strip())
+            except Exception:
+                pub_dt = None
+
+        return Project(
+            id=pid or "proj",
+            url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{pid}",
+            title=pinfo.get("title") or "Projeto 99Freelas",
+            description=pinfo.get("description") or pinfo.get("title") or "",
+            category=pinfo.get("category") or "Web, Mobile e Software",
+            budget_min=pinfo.get("budget_min"),
+            budget_max=pinfo.get("budget_max"),
+            proposals_count=int(pinfo.get("proposals_count") or 0),
+            published_at=pub_dt,
+            is_exclusive=bool(pinfo.get("is_exclusive", False)),
+            skills_required=list(pinfo.get("skills_required") or []),
+            client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+        )
+
     def record_proposal(
         self,
         project_id: str,
@@ -186,13 +216,15 @@ class Database:
         """Grava uma proposta gerada para o projeto."""
         proposals = self._data.setdefault("proposals", [])
         prop_id = len(proposals) + 1
+        proj_info = self._data.get("projects", {}).get(str(project_id), {})
         proposals.append({
             "id": prop_id,
             "project_id": project_id,
             "price": price,
-            "delivery_days": delivery_days,
+            "delivery_days": max(1, int(delivery_days or 1)),
             "proposal_text": proposal_text,
             "status": status,
+            "initial_proposals_count": int(proj_info.get("proposals_count") or 0),
             "created_at": datetime.now().isoformat(),
         })
         self._save()
@@ -253,41 +285,125 @@ class Database:
         proj = self._data.get("projects", {}).get(pid, {})
         return proj.get("status") == "proposal_sent"
 
+    def find_pending_proposal_for_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        """Retorna a proposta pendente existente para o projeto (evita duplicidade na fila)."""
+        pid = str(project_id)
+        for p in reversed(self._data.get("proposals", [])):
+            if str(p.get("project_id")) == pid and p.get("status") == "pending_approval":
+                return dict(p)
+        return None
+
+    def _enrich_proposal_item(self, prop: Dict[str, Any]) -> Dict[str, Any]:
+        """Anexa metadados completos do projeto a um registro de proposta."""
+        projects = self._data.get("projects", {})
+        item = dict(prop)
+        proj = projects.get(str(prop.get("project_id")), {})
+        live_count = int(proj.get("proposals_count") or 0)
+        init_count = int(prop.get("initial_proposals_count") if prop.get("initial_proposals_count") is not None else live_count)
+        item["project_title"] = proj.get("title", "Projeto sem título")
+        item["project_url"] = proj.get("url", "")
+        item["project_description"] = proj.get("description", "")
+        item["project_reasons"] = proj.get("reasons", "")
+        item["ai_analysis"] = proj.get("ai_analysis")
+        item["matched_tags"] = proj.get("matched_tags", [])
+        item["skills_required"] = proj.get("skills_required", [])
+        item["subcategory"] = proj.get("subcategory", "")
+        item["experience_level"] = proj.get("experience_level", "")
+        item["client_last_seen"] = proj.get("client_last_seen", "")
+        item["enriched"] = bool(proj.get("enriched", False))
+        item["published_at"] = proj.get("published_at")
+        item["is_exclusive"] = bool(proj.get("is_exclusive", False))
+        item["client_name"] = proj.get("client_name", "Cliente")
+        item["score"] = proj.get("score", 0.0)
+        item["budget_min"] = proj.get("budget_min")
+        item["budget_max"] = proj.get("budget_max")
+        item["proposals_count"] = live_count
+        item["initial_proposals_count"] = init_count
+        item["proposals_delta"] = max(0, live_count - init_count)
+        return item
+
     def get_pending_proposals(self) -> List[Dict[str, Any]]:
         """Retorna todas as propostas que aguardam aprovação humana com dados do projeto."""
         proposals = self._data.get("proposals", [])
-        projects = self._data.get("projects", {})
         pending = []
         for prop in reversed(proposals):
             if prop.get("status") == "pending_approval":
-                item = dict(prop)
-                proj = projects.get(prop.get("project_id"), {})
-                item["project_title"] = proj.get("title", "Projeto sem título")
-                item["project_url"] = proj.get("url", "")
-                item["project_description"] = proj.get("description", "")
-                item["project_reasons"] = proj.get("reasons", "")
-                item["ai_analysis"] = proj.get("ai_analysis")
-                item["matched_tags"] = proj.get("matched_tags", [])
-                item["client_name"] = proj.get("client_name", "Cliente")
-                item["score"] = proj.get("score", 0.0)
-                item["budget_min"] = proj.get("budget_min")
-                item["budget_max"] = proj.get("budget_max")
-                item["proposals_count"] = proj.get("proposals_count", 0)
-                pending.append(item)
+                pending.append(self._enrich_proposal_item(prop))
         return pending
 
-    def update_proposal_text(self, prop_id: int, new_text: str, price: Optional[float] = None) -> Tuple[bool, str]:
-        """Atualiza o texto/preço de uma proposta pendente (ex.: após refino com Gemini)."""
+    def get_proposals_history(self, status_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Retorna histórico de propostas enriquecidas filtrado por status (sent/accepted/rejected/all)."""
+        proposals = self._data.get("proposals", [])
+        results: List[Dict[str, Any]] = []
+        for prop in reversed(proposals):
+            st = str(prop.get("status") or "")
+            if status_filter == "sent" and st not in ("sent", "accepted", "completed"):
+                continue
+            elif status_filter == "rejected" and st != "rejected":
+                continue
+            elif status_filter == "pending" and st != "pending_approval":
+                continue
+            results.append(self._enrich_proposal_item(prop))
+        return results
+
+    def cleanup_saturated_pending_proposals(self, max_proposals: Optional[int] = None) -> Dict[str, Any]:
+        """Descarta propostas pendentes cujos projetos já estouraram o limite de concorrência."""
+        limit = int(max_proposals) if max_proposals is not None else int(self.get_search_config().get("max_proposals", settings.MAX_PROPOSALS))
+        projects = self._data.get("projects", {})
+        removed_ids: List[int] = []
+        now_iso = datetime.now().isoformat()
+        for p in self._data.get("proposals", []):
+            if p.get("status") != "pending_approval":
+                continue
+            proj = projects.get(str(p.get("project_id")), {})
+            if int(proj.get("proposals_count") or 0) > limit:
+                p["status"] = "rejected"
+                p["rejected_at"] = now_iso
+                p["rejection_reason"] = f"Concorrência saturada ({proj.get('proposals_count')} > {limit} propostas)"
+                removed_ids.append(int(p.get("id")))
+        if removed_ids:
+            self._save()
+        return {"removed_count": len(removed_ids), "removed_ids": removed_ids, "max_proposals": limit}
+
+    def update_proposal_text(
+        self,
+        prop_id: int,
+        new_text: str,
+        price: Optional[float] = None,
+        delivery_days: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """Atualiza o texto, preço e/ou prazo de uma proposta pendente (Card 11.3)."""
         proposals = self._data.get("proposals", [])
         for p in proposals:
             if p.get("id") == prop_id:
                 p["proposal_text"] = new_text.strip()
                 if price is not None and price > 0:
-                    p["price"] = float(price)
+                    p["price"] = round(float(price), 2)
+                if delivery_days is not None:
+                    try:
+                        p["delivery_days"] = max(1, min(180, int(delivery_days)))
+                    except (TypeError, ValueError):
+                        pass
                 p["updated_at"] = datetime.now().isoformat()
                 self._save()
-                return True, f"Proposta #{prop_id} atualizada com sucesso."
+                return True, f"Proposta #{prop_id} salva com sucesso."
         return False, f"Proposta #{prop_id} não encontrada."
+
+    def update_proposal_delivery_days(self, prop_id: int, new_days: int) -> Tuple[bool, str, Optional[int]]:
+        """Atualiza o prazo em dias úteis de uma proposta pendente (Card 11.3)."""
+        try:
+            clean_days = max(1, min(180, int(new_days)))
+        except (TypeError, ValueError):
+            return False, "Prazo inválido informado.", None
+        for p in self._data.get("proposals", []):
+            if p.get("id") == prop_id:
+                if p.get("status") != "pending_approval":
+                    return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
+                p["delivery_days"] = clean_days
+                p["updated_at"] = datetime.now().isoformat()
+                self._save()
+                return True, f"Prazo da proposta #{prop_id} ajustado para {clean_days} dia(s) úteis.", clean_days
+        return False, f"Proposta #{prop_id} não encontrada.", None
 
     def update_proposal_price(self, prop_id: int, new_price: float) -> Tuple[bool, str, Optional[float]]:
         """Atualiza o valor de uma proposta pendente respeitando piso mínimo de R$ 50,00 (Card 10.4)."""
@@ -315,8 +431,9 @@ class Database:
         price: Optional[float] = None,
         dispatch: bool = True,
         auto_submitted: bool = False,
+        delivery_days: Optional[int] = None,
     ) -> Tuple[bool, str]:
-        """Aprova e despacha a proposta pendente, respeitando os limites diários (Card 6.2 & Card 7.4)."""
+        """Aprova e despacha a proposta pendente, respeitando os limites diários (Card 6.2, 7.4 & 11.3)."""
         max_conns = self.get_max_connections_per_day()
         if not self.can_send_proposal_today():
             return False, f"Limite diário de {max_conns} conexões atingido."
@@ -336,7 +453,13 @@ class Database:
 
         final_text = edited_text.strip() if edited_text else target.get("proposal_text", "")
         final_price = float(price) if (price is not None and price > 0) else float(target.get("price", 0.0))
-        final_days = int(target.get("delivery_days", 2))
+        if delivery_days is not None:
+            try:
+                final_days = max(1, min(180, int(delivery_days)))
+            except (TypeError, ValueError):
+                final_days = int(target.get("delivery_days", 2))
+        else:
+            final_days = max(1, int(target.get("delivery_days", 2)))
 
         proj_id = str(target.get("project_id", ""))
         proj_info = self._data.get("projects", {}).get(proj_id, {})
@@ -375,6 +498,7 @@ class Database:
 
         target["proposal_text"] = final_text
         target["price"] = final_price
+        target["delivery_days"] = final_days
         target["status"] = "sent"
         target["simulated"] = simulated
         target["auto_submitted"] = bool(auto_submitted)

@@ -15,16 +15,20 @@ class FreelasParser:
 
     @classmethod
     def parse_budget_string(cls, budget_str: str) -> tuple[Optional[float], Optional[float]]:
-        """Extrai valores numéricos de expressões como 'R$ 200 - R$ 500' ou 'Menos de R$ 500'."""
+        """Extrai valores numéricos de expressões como 'R$ 200 - R$ 500' ou 'Menos de R$ 500'.
+        Retorna (None, None) quando o orçamento não for informado ('A combinar').
+        """
         if not budget_str:
-            return 200.0, 500.0
+            return None, None
 
         matches = re.findall(r"R\$\s*([\d\.\,]+)", budget_str)
         numbers = []
         for m in matches:
             clean = m.replace(".", "").replace(",", ".")
             try:
-                numbers.append(float(clean))
+                val = float(clean)
+                if val > 0:
+                    numbers.append(val)
             except ValueError:
                 pass
 
@@ -35,7 +39,7 @@ class FreelasParser:
             if "menos de" in budget_str.lower() or "até" in budget_str.lower():
                 return 100.0, val
             return val, val
-        return 200.0, 500.0
+        return None, None
 
     @classmethod
     def parse_project_block(cls, b: str) -> Optional[Project]:
@@ -76,7 +80,25 @@ class FreelasParser:
         client_name_m = re.search(r'class=["\'][^"\']*(?:client|cliente|author)[^"\']*["\'][^>]*>(.*?)<', b, re.DOTALL)
         client_name = unescape(client_name_m.group(1)).strip() if client_name_m else "Cliente"
 
-        b_min, b_max = cls.parse_budget_string(b)
+        # Evita capturar valores R$ citados dentro do texto da descrição do projeto
+        budget_source = ""
+        budget_tag_m = re.search(
+            r'class=["\'][^"\']*(?:budget|orcamento|orçamento|valor)[^"\']*["\'][^>]*>(.*?)</(?:span|div|p|td|b)>',
+            b,
+            re.S | re.I,
+        )
+        if budget_tag_m:
+            budget_source = budget_tag_m.group(1)
+        else:
+            b_no_desc = re.sub(
+                r'<div[^>]*class=["\'][^"\']*description[^"\']*["\'][^>]*>.*?</div>',
+                "",
+                b,
+                flags=re.S | re.I,
+            )
+            budget_source = b_no_desc
+
+        b_min, b_max = cls.parse_budget_string(budget_source)
         url = f"{cls.BASE_URL}{rel_url}" if not rel_url.startswith("http") else rel_url
 
         # Extrai timestamp exato de publicação (cp-datetime em ms, ignorando datetime-restante) - Card 10.5
@@ -129,8 +151,10 @@ class FreelasParser:
 
     @classmethod
     def parse_project_detail_page(cls, html_content: str) -> Dict[str, Any]:
-        """Extrai briefing completo, habilidades, tabela de metadados e atividade do cliente na página do projeto (Card 10.2)."""
+        """Extrai briefing completo, habilidades, tabela de metadados e atividade do cliente na página do projeto (Card 10.2 & 11.2)."""
         details: Dict[str, Any] = {
+            "id": "",
+            "title": "",
             "description": "",
             "skills_required": [],
             "category": "",
@@ -145,9 +169,52 @@ class FreelasParser:
             "client_projects_published": None,
             "client_projects_awarded": None,
             "client_rating": None,
+            "published_at": None,
+            "is_exclusive": False,
         }
         if not html_content:
             return details
+
+        # 0. Título e ID do projeto (para importação direta por URL)
+        title_m = re.search(r'<h1[^>]*class=["\'][^"\']*(?:title|project-title)[^"\']*["\'][^>]*>(.*?)</h1>', html_content, re.S | re.I)
+        if not title_m:
+            title_m = re.search(r"<h1[^>]*>(.*?)</h1>", html_content, re.S | re.I)
+        if not title_m:
+            title_m = re.search(r"<title>(.*?)</title>", html_content, re.S | re.I)
+        if title_m:
+            raw_t = unescape(re.sub(r"<[^>]+>", "", title_m.group(1))).strip()
+            raw_t = re.sub(r"\s*[-|]\s*99Freelas.*$", "", raw_t, flags=re.I).strip()
+            details["title"] = raw_t
+
+        id_m = re.search(r'(?:data-project-id|data-id|idProjeto)["\']?\s*[:=]\s*["\']?(\d+)', html_content, re.I)
+        if id_m:
+            details["id"] = id_m.group(1)
+
+        pub_m = re.search(r'class=["\'][^"\']*\bdatetime\b(?!-restante)[^"\']*["\'][^>]*cp-datetime=["\'](\d{10,14})["\']', html_content, re.I)
+        if not pub_m:
+            pub_m = re.search(r'Publicado:.*?cp-datetime=["\'](\d{10,14})["\']', html_content, re.S | re.I)
+        if pub_m:
+            try:
+                raw_ts = int(pub_m.group(1))
+                ts_sec = raw_ts / 1000.0 if raw_ts > 10_000_000_000 else float(raw_ts)
+                details["published_at"] = datetime.fromtimestamp(ts_sec)
+            except Exception:
+                pass
+
+        details["is_exclusive"] = bool(
+            re.search(r"flat_project_exclusive|projeto\s+exclusivo", html_content, re.I)
+        )
+
+        # Nome do cliente na página de detalhes
+        cname_m = re.search(
+            r'class=["\'][^"\']*(?:info-usuario-nome|client-name|nome-cliente|author)[^"\']*["\'][^>]*>(.*?)</(?:a|span|div|p|h\d)>',
+            html_content,
+            re.S | re.I,
+        )
+        if cname_m:
+            cname = unescape(re.sub(r"<[^>]+>", "", cname_m.group(1))).strip()
+            if cname:
+                details["client_name"] = cname
 
         # 1. Descrição completa (sem truncamento do card de listagem)
         desc_m = re.search(
@@ -268,3 +335,56 @@ class FreelasParser:
             return enriched, details
         except Exception:
             return project, {}
+
+    @classmethod
+    def fetch_project_from_url(cls, url: str, cookie_header: str = "") -> Tuple[Optional[Project], Dict[str, Any]]:
+        """Importa um projeto diretamente a partir de uma URL do 99Freelas (Card 11.2)."""
+        clean_url = (url or "").strip().split("?")[0].split("#")[0]
+        if not clean_url.startswith("http") or "99freelas.com.br" not in clean_url.lower():
+            return None, {"error": "Informe uma URL válida de projeto do 99Freelas."}
+        if "/project/bid/" in clean_url:
+            clean_url = clean_url.replace("/project/bid/", "/project/", 1)
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept-Language": "pt-BR,pt;q=0.9",
+        }
+        if cookie_header:
+            headers["Cookie"] = cookie_header
+        try:
+            req = urllib.request.Request(clean_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                page_html = resp.read().decode("utf-8", errors="ignore")
+        except Exception as e:
+            return None, {"error": f"Falha ao acessar URL no 99Freelas: {e}"}
+
+        details = cls.parse_project_detail_page(page_html)
+        slug = clean_url.rstrip("/").split("/")[-1]
+        id_from_url = re.search(r"-(\d+)$", slug)
+        proj_id = details.get("id") or (id_from_url.group(1) if id_from_url else slug)
+        title = details.get("title") or slug.replace("-", " ").strip().capitalize()
+        description = details.get("description") or title
+
+        if not proj_id or not title:
+            return None, {"error": "Não foi possível extrair os dados deste link do 99Freelas."}
+
+        proj = Project(
+            id=str(proj_id),
+            url=clean_url,
+            title=title,
+            description=description,
+            category=details.get("category") or "Web, Mobile e Software",
+            budget_min=details.get("budget_min"),
+            budget_max=details.get("budget_max"),
+            proposals_count=int(details.get("proposals_count") or 0),
+            published_at=details.get("published_at"),
+            is_exclusive=bool(details.get("is_exclusive", False)),
+            skills_required=details.get("skills_required") or [],
+            client=ClientProfile(
+                name=details.get("client_name") or "Cliente",
+                projects_published=int(details.get("client_projects_published") or 0),
+                projects_awarded=int(details.get("client_projects_awarded") or 0),
+                rating=details.get("client_rating"),
+            ),
+        )
+        return proj, details
