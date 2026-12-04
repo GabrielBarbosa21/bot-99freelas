@@ -106,34 +106,27 @@ class ProposalGenerator:
             except Exception:
                 pass
 
-        # Fallback seguro: template consultivo estruturado em texto limpo (sem Markdown bruto)
-        tech_str = f" utilizando as melhores práticas em {', '.join(ctx.detected_technologies)}" if ctx.detected_technologies else ""
+        # Fallback seguro: texto natural, curto e conversacional (sem cara de template corporativo)
+        tech_str = f" com {', '.join(ctx.detected_technologies)}" if ctx.detected_technologies else ""
 
-        methodology = (
-            f"Abordagem Proposta:\n"
-            f"{ctx.suggested_approach}{tech_str}.\n\n"
-            "Para garantir agilidade e excelência na entrega, divido o fluxo em 3 etapas:\n"
-            f"1. Alinhamento Inicial: Validação rápida dos acessos e requisitos específicos.\n"
-            f"2. Implementação Focada: Desenvolvimento com testes constantes para validar cada detalhe.\n"
-            f"3. Entrega e Garantia: Homologação com suporte gratuito de 7 dias pós-entrega."
+        approach = (
+            f"Pelo que você descreveu em \"{project.title}\", consigo estruturar isso de forma prática{tech_str}: "
+            f"{ctx.suggested_approach.rstrip('.')}. Já trabalho com projetos parecidos e te passo tudo testado e pronto pra usar."
         )
 
-        # 4. Chamada para Ação de Baixo Risco (Low-friction CTA)
+        # 4. Chamada para Ação natural puxando resposta no chat
         cta = (
-            "Podemos bater um papo rápido aqui pelo chat do 99Freelas? "
-            "Assim tiro uma dúvida breve sobre seu ambiente e já iniciamos de imediato."
+            "Se fizer sentido pra você, me chama aqui pelo chat do 99Freelas — você já tem os acessos/ambiente prontos ou prefere que a gente alinhe isso rapidinho antes de começar?"
         )
 
-        # Montagem do texto final (texto limpo sem ** ou ###)
+        # Montagem do texto final (curto, humano e em texto puro)
         body = (
-            f"{greeting}\n\n"
-            f"{hook}\n\n"
-            f"{methodology}\n\n"
-            f"Investimento: R$ {estimate.suggested_price:.2f} (prazo de {estimate.delivery_days} dia(s))\n"
-            f"Garantia: Suporte e ajustes incluídos para sua total tranquilidade.\n\n"
-            f"{scope_clause}\n\n"
+            f"{greeting} Tudo bem?\n\n"
+            f"{approach}\n\n"
+            f"Investimento: R$ {estimate.suggested_price:.2f} com entrega em até {estimate.delivery_days} dia(s) úteis. "
+            f"Garantia de 7 dias de suporte pós-entrega pra qualquer ajuste no que foi combinado (se depois surgir alguma função extra, a gente combina à parte sem problema).\n\n"
             f"{cta}\n\n"
-            f"Um abraço e fico à disposição no chat!"
+            f"Abraço!"
         )
 
         return GeneratedProposal(

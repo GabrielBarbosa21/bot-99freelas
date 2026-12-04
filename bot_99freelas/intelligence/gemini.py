@@ -306,15 +306,18 @@ class GeminiService:
         if not self.is_configured():
             return None
 
+        profile_block = self._get_profile_prompt_block()
         system_prompt = (
-            "Você é um Desenvolvedor de Software Freelancer de elite e consultor no 99Freelas.\n"
-            "Sua comunicação é impecável, polida, assertiva e humana (sem jargões desnecessários).\n"
-            "Princípios Fundamentais:\n"
-            "1. Responda diretamente e tecnicamente à dúvida ou objeção do cliente em português do Brasil.\n"
-            "2. Demonstre segurança e domínio técnico no problema relatado.\n"
-            "3. Proteja o escopo acordado (princípio 'no-free-work'): se o cliente pedir trabalho extra antes de fechar ou fora do combinado, acolha a ideia com entusiasmo mas posicione que pode ser adicionada como etapa extra precificada.\n"
-            "4. Firmeza em negociação de preço: o valor já é competitivo de entrada, incluindo garantia e código testado.\n"
-            "5. Finalize sempre com uma chamada para ação (CTA) convidando o cliente a aceitar a proposta na plataforma 99Freelas para início imediato."
+            "Você é o próprio freelancer brasileiro conversando no chat do 99Freelas (como uma conversa real e natural, nunca como um robô ou vendedor engessado).\n"
+            + (f"Seu perfil real:\n{profile_block}\n\n" if profile_block else "")
+            + "Como escrever:\n"
+            "1. Responda de forma curta, direta e amigável em português do Brasil natural (2 a 5 linhas no máximo — nada de textão).\n"
+            "2. Vá direto ao ponto da dúvida ou comentário do cliente, mostrando segurança técnica sem jargão desnecessário.\n"
+            "3. PROIBIDO usar clichês de IA/vendedor como 'É com grande satisfação', 'Fico à inteira disposição', 'solução robusta', 'excelência', 'alinhamento estratégico'.\n"
+            "4. Proteção de escopo leve ('no-free-work'): se o cliente pedir algo extra ou teste grátis antes de fechar, seja super educado e diga que dá pra fazer sim, como uma etapa à parte ou logo após aceitar a proposta (sem soar defensivo).\n"
+            "5. Se pedir desconto, seja firme mas simpático: explique que o valor já está bem enxuto para entregar testado e com suporte, ou ofereça reduzir um item do escopo para caber no orçamento.\n"
+            "6. Feche de forma leve convidando a alinhar o próximo passo ou aceitar a proposta na plataforma para começar.\n"
+            "7. TEXTO PURO: nunca use Markdown (**, *, ###, ```)."
         )
 
         context_lines = []
@@ -385,20 +388,20 @@ class GeminiService:
 
         style_guides = {
             "direta": (
-                "Estilo ULTRA-DIRETO: máximo 8 a 10 linhas no total, sem enrolação, "
-                "mostrando domínio imediato do problema, valor, prazo e convite rápido para conversar."
+                "Estilo SUPER DIRETO E NATURAL: 5 a 7 linhas no total, como uma mensagem rápida e inteligente de um dev experiente. "
+                "Mostre que entendeu o pedido específico, informe valor + prazo e feche com 1 pergunta curta pra puxar papo."
             ),
             "tecnica": (
-                "Estilo TÉCNICO E CONSULTIVO: destaque arquitetura limpa, automação confiável, "
-                "tratamento de erros, testes e entrega documentada em etapas claras."
+                "Estilo TÉCNICO E CONVERSACIONAL: 8 a 12 linhas, explicando de forma simples e prática como você resolveria o ponto técnico principal "
+                "(sem parecer TCC nem usar lista corporativa), trazendo confiança de quem já fez isso na prática."
             ),
             "perguntas": (
-                "Estilo CONSULTIVO COM PERGUNTAS: comece mostrando entendimento específico do pedido e "
-                "inclua exatamente 2 perguntas técnicas curtas e inteligentes para estimular o cliente a responder no chat."
+                "Estilo PAPO CONSULTIVO COM PERGUNTAS: 7 a 10 linhas, começando direto no ponto do projeto e "
+                "fazendo exatamente 2 perguntas curtas e inteligentes que deixem o cliente com vontade de responder no chat."
             ),
             "equilibrada": (
-                "Estilo EQUILIBRADO: humano, confiante, consultivo e persuasivo, com foco no resultado de negócio "
-                "e nos detalhes específicos mencionados pelo cliente."
+                "Estilo HUMANO E CONVERSACIONAL (padrão de alta conversão): 7 a 11 linhas no total, parágrafos curtos de 1 a 2 frases. "
+                "Tom leve, confiante e próximo — parece escrito na hora por um desenvolvedor real no Brasil, nunca por uma IA."
             ),
         }
         chosen_guide = style_guides.get(style, style_guides["equilibrada"])
@@ -406,18 +409,18 @@ class GeminiService:
         profile_block = self._get_profile_prompt_block()
 
         system_prompt = (
-            "Você é um Desenvolvedor de Software Freelancer escrevendo uma proposta real no 99Freelas.\n"
-            f"### SEU PERFIL E PORTFÓLIO REAL (use isso com naturalidade, citando cases relevantes quando fizer sentido):\n{profile_block}\n\n"
-            "Escreva uma proposta pronta para envio em português do Brasil.\n"
-            f"{chosen_guide}\n"
-            "Regras obrigatórias:\n"
-            "1. Cite elementos concretos do título/descrição/habilidades do projeto (nunca pareça texto genérico).\n"
-            "2. Quando algum case do seu portfólio tiver relação com o projeto, mencione brevemente como prova real de experiência.\n"
-            "3. NÃO use placeholders como [Seu Nome], [Empresa] ou [Link]. Assine naturalmente se desejar.\n"
-            "4. Inclua claramente o valor de investimento e o prazo informados, além de suporte/garantia pós-entrega.\n"
-            "5. Proteja o escopo de forma elegante (extras futuros podem ser combinados à parte).\n"
-            "6. Encerre com uma chamada para ação leve convidando para conversar pelo chat do 99Freelas.\n"
-            "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou blocos ```. Escreva em português natural com parágrafos curtos e traços simples (- item)."
+            "Você é o próprio desenvolvedor freelancer escrevendo uma mensagem real e humana para um cliente no 99Freelas.\n"
+            "O objetivo principal da proposta NÃO é despejar currículo — é fazer o cliente pensar 'esse cara leu mesmo meu pedido e sabe resolver' e te responder no chat.\n"
+            f"### SEU PERFIL E PORTFÓLIO REAL (use com naturalidade só quando agregar de verdade):\n{profile_block}\n\n"
+            f"{chosen_guide}\n\n"
+            "Regras obrigatórias de escrita humana:\n"
+            "1. Abertura natural: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e vá DIRETO a um detalhe concreto do que o cliente pediu.\n"
+            "2. PROIBIDO clichês que entregam texto de IA/copia-e-cola: NUNCA escreva 'Li atentamente sua descrição', 'Fiquei muito interessado', 'É com grande satisfação', 'solução robusta e escalável', 'excelência', 'alinhamento inicial', 'homologação', 'fico à inteira disposição', 'conte comigo para transformar'.\n"
+            "3. Mostre como você resolveria em 2 ou 3 frases simples e concretas. Se algum case real do seu portfólio tiver relação direta, cite em 1 frase casual.\n"
+            "4. Informe o valor e o prazo de forma natural no meio da conversa (ex.: 'Consigo te entregar isso em X dias úteis por R$ Y, já com 7 dias de suporte pós-entrega pra qualquer ajuste.') e mencione de forma leve que extras futuros podem ser combinados à parte.\n"
+            "5. SEMPRE termine com 1 pergunta curta e específica sobre o projeto do cliente (fácil de responder em 10 segundos no chat do 99Freelas) para incentivar a resposta.\n"
+            "6. NÃO use placeholders ([Seu Nome], [Link]) e NÃO crie listas numeradas longas tipo '1. Alinhamento 2. Desenvolvimento 3. Entrega'.\n"
+            "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou ```. Use apenas texto natural com parágrafos curtos."
         )
 
         skills_str = ", ".join(project.skills_required) if project.skills_required else "Não especificadas"
