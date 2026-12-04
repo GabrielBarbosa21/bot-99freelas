@@ -1,10 +1,24 @@
 """Configurações globais da aplicação com suporte a .env nativo."""
 
 import os
+import time
 from pathlib import Path
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _configure_timezone() -> None:
+    """Garante fuso horário de Brasília (America/Sao_Paulo) para logs, radar e cota diária em nuvem."""
+    os.environ.setdefault("TZ", "America/Sao_Paulo")
+    if hasattr(time, "tzset"):
+        try:
+            time.tzset()
+        except Exception:
+            pass
+
+
+_configure_timezone()
 
 
 def load_env_file(env_path: Path) -> None:
