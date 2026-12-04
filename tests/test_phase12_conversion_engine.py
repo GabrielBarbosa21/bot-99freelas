@@ -209,6 +209,23 @@ class TestCard124AnalyticsWebAndTelegram(unittest.TestCase):
                 "last_text": "Pode começar!",
                 "sent_by_me": False,
                 "timestamp_ms": old_ms,
+            },
+            "777002": {
+                "conversation_id": "777002",
+                "sender_name": "Sem Retorno",
+                "project_title": "Scraping E-commerce",
+                "last_text": "Minha proposta inicial...",
+                "sent_by_me": True,
+                "timestamp_ms": int((datetime.now() - timedelta(hours=2)).timestamp() * 1000),
+            },
+        }
+        db._data["tracked_my_proposals"] = {
+            "p2": {
+                "project_id": "p2",
+                "project_title": "Scraping E-commerce",
+                "status_label": "Aguardando resposta",
+                "offer_value": 320.0,
+                "messages_count": 1,  # 1 = apenas a proposta inicial do freelancer (não conta como resposta)
             }
         }
         db._save()

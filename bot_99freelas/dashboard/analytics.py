@@ -75,7 +75,8 @@ class ConversionAnalyticsService:
 
         for pid, t in tracked.items():
             st_low = str(t.get("status_label") or "").lower()
-            if int(t.get("messages_count") or 0) > 0:
+            # No 99Freelas, enviar a proposta já gera 1 mensagem inicial sua; >= 2 indica retorno/conversa real
+            if int(t.get("messages_count") or 0) >= 2:
                 replied_project_ids.add(str(pid))
                 if t.get("project_title"):
                     replied_titles.add(str(t["project_title"]).strip().lower())
@@ -85,7 +86,8 @@ class ConversionAnalyticsService:
 
         for conv in conversations.values():
             pt = (conv.get("project_title") or "").strip().lower()
-            if pt:
+            has_client_reply = (not bool(conv.get("sent_by_me"))) or bool(conv.get("received_at"))
+            if pt and has_client_reply:
                 replied_titles.add(pt)
 
         projects_seen = len(projects)
@@ -164,7 +166,8 @@ class ConversionAnalyticsService:
             sent_value_sum += val
             st_low = str(t.get("status_label") or "").lower()
             is_acc = any(k in st_low for k in ("aceit", "andamento", "contratad", "escolhid"))
-            is_rep = is_acc or int(t.get("messages_count") or 0) > 0
+            t_title = str(t.get("project_title") or "").strip().lower()
+            is_rep = is_acc or int(t.get("messages_count") or 0) >= 2 or (bool(t_title) and t_title in replied_titles)
             if is_rep:
                 replied_total += 1
             if is_acc:
