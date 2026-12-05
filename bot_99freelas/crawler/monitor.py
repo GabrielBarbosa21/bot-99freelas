@@ -5,6 +5,7 @@ import time
 import logging
 from logging.handlers import RotatingFileHandler
 import urllib.request
+import urllib.error
 import urllib.parse
 from typing import List, Optional, Callable, Dict, Any, Tuple
 from datetime import datetime
@@ -32,6 +33,7 @@ LOG_FILE = LOGS_DIR / "bot_99freelas.log"
 
 logger = logging.getLogger("FreelasMonitor")
 logger.setLevel(logging.INFO)
+logger.propagate = False
 
 # Evita adicionar múltiplos handlers em reloads
 if not logger.handlers:
@@ -76,6 +78,8 @@ class FreelasMonitor:
         self.proposal_gen = ProposalGenerator(pricing_calc=self.pricing_calc, use_ai=True)
         self.last_hourly_report = time.time()
         self._last_session_alert_ts = 0.0
+        self._waf_block_streak = 0
+        self._scan_waf_hits = 0
         self.last_scan_summary: Dict[str, Any] = {}
 
     def build_target_urls(self, cfg: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
@@ -149,7 +153,7 @@ class FreelasMonitor:
         self.stop_requested = True
 
     async def _fetch_url_with_retry(self, url: str, headers: dict, max_retries: int = 3) -> Optional[str]:
-        """Executa requisição HTTP resiliente com retentativas e backoff exponencial (Card 5.3)."""
+        """Executa requisição HTTP resiliente com retentativas, backoff e circuit breaker contra 403/429 (Card 5.3)."""
         loop = asyncio.get_event_loop()
         for attempt in range(1, max_retries + 1):
             if self.stop_requested:
@@ -161,6 +165,20 @@ class FreelasMonitor:
                     lambda: urllib.request.urlopen(req, timeout=12).read().decode("utf-8", errors="ignore")
                 )
                 return html
+            except urllib.error.HTTPError as e:
+                if e.code in (403, 429):
+                    self._scan_waf_hits += 1
+                    self.log(
+                        f"🛡️ Bloqueio temporário (HTTP {e.code}) ao consultar '{url}' — pausando retentativas para não agravar o WAF.",
+                        level="warning",
+                    )
+                    return None
+                backoff = 2 ** attempt
+                if attempt < max_retries:
+                    self.log(f"⚠️ [Tentativa {attempt}/{max_retries}] Falha na rede ao consultar '{url}': {e}. Reconectando em {backoff}s...", level="warning")
+                    await asyncio.sleep(backoff)
+                else:
+                    self.log(f"❌ Erro definitivo ao consultar '{url}' após {max_retries} tentativas: {e}", level="error")
             except Exception as e:
                 backoff = 2 ** attempt
                 if attempt < max_retries:
@@ -171,27 +189,31 @@ class FreelasMonitor:
         return None
 
     async def fetch_latest_projects(self, targets_override: Optional[List[Tuple[str, str]]] = None) -> List[Project]:
-        """Busca projetos em paralelo controlado (Semaphore=3) em todas as fontes configuradas (Card 8.1 & 11.1)."""
+        """Busca projetos em paralelo controlado (Semaphore=2 + pausa leve) com circuit breaker anti-WAF."""
         cookie_header = session_manager.get_cookie_header()
         headers = {
             **session_manager.DEFAULT_HEADERS,
             "Cookie": cookie_header or "",
+            "Referer": "https://www.99freelas.com.br/projects",
         }
 
         cfg = db.get_search_config() if db else {}
         targets = targets_override if targets_override is not None else self.build_target_urls(cfg)
 
-        sem = asyncio.Semaphore(3)
+        self._scan_waf_hits = 0
+        sem = asyncio.Semaphore(2)
 
         async def _scan_one(label: str, url: str) -> Tuple[str, str, List[Project]]:
-            if self.stop_requested:
+            if self.stop_requested or self._scan_waf_hits >= 2:
                 return label, url, []
             async with sem:
-                if self.stop_requested:
+                if self.stop_requested or self._scan_waf_hits >= 2:
                     return label, url, []
                 html = await self._fetch_url_with_retry(url, headers=headers)
                 if not html:
                     return label, url, []
+                if len(targets) > 3:
+                    await asyncio.sleep(0.4)
                 return label, url, FreelasParser.parse_projects_page(html)
 
         results = await asyncio.gather(*(_scan_one(label, url) for label, url in targets))
@@ -211,6 +233,7 @@ class FreelasMonitor:
                 "sources": sources_report,
                 "urls_scanned": len(sources_report),
                 "total_found": len(unique),
+                "waf_blocked": self._scan_waf_hits >= 2,
                 "sort_order": cfg.get("sort_order", "mais-recentes"),
                 "categories": cfg.get("categories", []),
                 "search_queries": cfg.get("search_queries", []),
@@ -503,14 +526,15 @@ class FreelasMonitor:
                 self.log(f"⚠️ Aviso alerta Telegram: {e}", level="warning")
 
         # Sincronização contínua da caixa de mensagens real do 99Freelas (Card 10.1)
-        try:
-            from bot_99freelas.chat.monitor import chat_monitor
-            chat_res = await chat_monitor.sync_and_notify()
-            new_msgs = chat_res.get("new_client_messages", 0)
-            if new_msgs > 0:
-                self.log(f"💬 {new_msgs} nova(s) mensagem(ns) de cliente detectada(s) no chat do 99Freelas!")
-        except Exception as e:
-            self.log(f"⚠️ Aviso monitoramento de chat: {e}", level="warning")
+        if not summary.get("waf_blocked"):
+            try:
+                from bot_99freelas.chat.monitor import chat_monitor
+                chat_res = await chat_monitor.sync_and_notify()
+                new_msgs = chat_res.get("new_client_messages", 0)
+                if new_msgs > 0:
+                    self.log(f"💬 {new_msgs} nova(s) mensagem(ns) de cliente detectada(s) no chat do 99Freelas!")
+            except Exception as e:
+                self.log(f"⚠️ Aviso monitoramento de chat: {e}", level="warning")
 
         return summary
 
@@ -530,7 +554,9 @@ class FreelasMonitor:
                     health = session_manager.verify_session_health(
                         live_check=settings.SESSION_LIVE_CHECK_ENABLED
                     )
-                    if not health["valid"]:
+                    if health.get("waf_blocked"):
+                        self.log(f"🛡️ Aviso de WAF/Cloudflare: {health['message']}", level="warning")
+                    elif not health["valid"]:
                         self.log(f"⚠️ Alerta de Sessão: {health['message']}", level="warning")
                         now_alert = time.time()
                         if now_alert - self._last_session_alert_ts >= 1800:
@@ -550,10 +576,10 @@ class FreelasMonitor:
                             except Exception:
                                 pass
 
-                await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
+                scan_summary = await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
 
                 # Acompanhamento periódico de status das propostas enviadas em /my-proposals (Card 10.4)
-                if cycle % 5 == 1:
+                if cycle % 5 == 1 and not scan_summary.get("waf_blocked"):
                     try:
                         from bot_99freelas.crawler.proposals_tracker import my_proposals_tracker
                         tr_res = my_proposals_tracker.sync_and_notify()
@@ -580,16 +606,27 @@ class FreelasMonitor:
                         self.log(f"⚠️ Aviso no relatório horário Telegram: {e}", level="warning")
 
             except Exception as e:
+                scan_summary = {}
                 self.log(f"❌ Erro recuperável durante ciclo de varredura: {e}", level="error")
 
             if single_run or self.stop_requested:
                 break
 
             cycle += 1
-            self.log(f"⏳ Aguardando {self.check_interval_seconds}s para a próxima varredura...")
+            if scan_summary.get("waf_blocked"):
+                self._waf_block_streak += 1
+                wait_seconds = min(900, 300 * self._waf_block_streak)
+                self.log(
+                    f"🛡️ Cloudflare/WAF (HTTP 403) detectado — entrando em cooldown de {wait_seconds // 60} min para liberar o IP.",
+                    level="warning",
+                )
+            else:
+                self._waf_block_streak = 0
+                wait_seconds = self.check_interval_seconds
+                self.log(f"⏳ Aguardando {wait_seconds}s para a próxima varredura...")
 
             # Sono fracionado para responder instantaneamente ao pedido de parada
-            for _ in range(self.check_interval_seconds):
+            for _ in range(wait_seconds):
                 if self.stop_requested:
                     break
                 await asyncio.sleep(1)

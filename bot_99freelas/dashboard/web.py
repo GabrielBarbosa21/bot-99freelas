@@ -1255,6 +1255,11 @@ def start_web_dashboard(
     def _handle_shutdown_signal(signum, _frame):
         logger.info(f"Sinal {signum} recebido. Encerrando servidor web e monitor...")
         monitor_controller.stop()
+        try:
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            cloud_sync.flush()
+        except Exception:
+            pass
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     try:
@@ -1275,6 +1280,11 @@ def start_web_dashboard(
         print("\n🛑 Encerrando painel web e monitor...")
     finally:
         monitor_controller.stop()
+        try:
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            cloud_sync.flush()
+        except Exception:
+            pass
         server.server_close()
 
 

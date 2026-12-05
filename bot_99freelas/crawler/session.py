@@ -19,10 +19,15 @@ class FreelasSession:
     DEFAULT_HEADERS = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         ),
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
     }
 
     LIVE_CHECK_URL = "https://www.99freelas.com.br/dashboard"
@@ -127,21 +132,56 @@ class FreelasSession:
                     "message": "Sessão verificada online e ativa no 99Freelas.",
                 }
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
+            if e.code == 401:
                 return {
                     "reachable": True,
                     "authenticated": False,
+                    "waf_blocked": False,
+                    "message": f"Sessão recusada pelo 99Freelas (HTTP {e.code}). Renove os cookies.",
+                }
+            if e.code == 403:
+                hdrs = e.headers or {}
+                server_hdr = str(hdrs.get("Server", "")).lower()
+                cf_mitigated = str(hdrs.get("cf-mitigated", "")).lower()
+                cf_ray = str(hdrs.get("CF-Ray", ""))
+                err_body = ""
+                try:
+                    err_body = e.read().decode("utf-8", errors="ignore").lower()
+                except Exception:
+                    pass
+                is_waf = (
+                    "cloudflare" in server_hdr
+                    or bool(cf_mitigated)
+                    or bool(cf_ray)
+                    or any(
+                        tok in err_body
+                        for tok in ("cloudflare", "just a moment", "attention required", "cf-browser-verification")
+                    )
+                )
+                if is_waf:
+                    return {
+                        "reachable": False,
+                        "authenticated": None,
+                        "waf_blocked": True,
+                        "message": "Bloqueio temporário do Cloudflare/WAF (HTTP 403) no IP do servidor; seus cookies seguem salvos.",
+                    }
+                return {
+                    "reachable": True,
+                    "authenticated": False,
+                    "waf_blocked": False,
                     "message": f"Sessão recusada pelo 99Freelas (HTTP {e.code}). Renove os cookies.",
                 }
             return {
                 "reachable": False,
                 "authenticated": None,
+                "waf_blocked": False,
                 "message": f"Não foi possível confirmar sessão online (HTTP {e.code}); mantendo validação local.",
             }
         except Exception as e:
             return {
                 "reachable": False,
                 "authenticated": None,
+                "waf_blocked": False,
                 "message": f"Falha temporária de rede ao validar sessão online ({e}); mantendo validação local.",
             }
 
@@ -205,12 +245,13 @@ class FreelasSession:
                 "message": live_res["message"],
             }
         else:
-            # Erro temporário de rede não invalida cookies válidos localmente
+            # Erro temporário de rede ou WAF Cloudflare não invalida cookies válidos localmente
             result = {
                 "valid": True,
                 "has_cookies": True,
                 "cookie_count": len(cookies),
                 "live_verified": False,
+                "waf_blocked": bool(live_res.get("waf_blocked", False)),
                 "message": live_res["message"],
             }
 

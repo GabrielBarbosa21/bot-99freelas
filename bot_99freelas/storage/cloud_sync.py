@@ -31,9 +31,26 @@ class CloudStateSync:
         self._timer: Optional[threading.Timer] = None
         self._pending_payload: Optional[Dict[str, Any]] = None
         self._remote_sha: Optional[str] = None
+        self._remote_had_data: bool = False
+        self._last_pull_failed: bool = False
         self.last_pull_at: Optional[str] = None
         self.last_push_at: Optional[str] = None
         self.last_error: str = ""
+
+    @staticmethod
+    def _is_empty_state(payload: Optional[Dict[str, Any]]) -> bool:
+        """Retorna True se o payload não contém dados reais de projetos, propostas ou configurações."""
+        if not isinstance(payload, dict):
+            return True
+        return not bool(
+            payload.get("projects")
+            or payload.get("proposals")
+            or payload.get("freelancer_profile")
+            or payload.get("search_config")
+            or payload.get("daily_connections")
+            or payload.get("chat_conversations")
+            or payload.get("tracked_my_proposals")
+        )
 
     def _get_token(self) -> str:
         return (os.getenv("GITHUB_TOKEN") or settings.GITHUB_TOKEN or "").strip()
@@ -73,6 +90,7 @@ class CloudStateSync:
         """Restaura o estado salvo na nuvem (GitHub Repo privado ou Gist privado)."""
         if not self.is_enabled():
             return None
+        self._last_pull_failed = False
         try:
             if self._get_gist_id():
                 data = self._pull_gist()
@@ -81,16 +99,31 @@ class CloudStateSync:
             if isinstance(data, dict):
                 self.last_pull_at = datetime.now().isoformat()
                 self.last_error = ""
+                if not self._is_empty_state(data):
+                    self._remote_had_data = True
                 logger.info(f"☁️ Estado restaurado da nuvem ({self.backend_name}).")
                 return data
         except Exception as e:
+            self._last_pull_failed = True
             self.last_error = str(e)
             logger.warning(f"⚠️ CloudSync pull falhou ({self.backend_name}): {e}")
         return None
 
-    def push_now(self, payload: Dict[str, Any]) -> bool:
+    def _should_block_empty_push(self, payload: Dict[str, Any], force: bool = False) -> bool:
+        """Bloqueia sobrescrita do backup remoto com um banco vazio (proteção anti-wipe)."""
+        if force:
+            return False
+        if not self._is_empty_state(payload):
+            return False
+        return bool(self._last_pull_failed or self._remote_had_data or self._remote_sha)
+
+    def push_now(self, payload: Dict[str, Any], force: bool = False) -> bool:
         """Envia o estado atual imediatamente para a nuvem."""
         if not self.is_enabled():
+            return False
+        if self._should_block_empty_push(payload, force=force):
+            self.last_error = "Push bloqueado pela proteção anti-wipe (estado local vazio com backup remoto existente)."
+            logger.warning(f"🛡️ {self.last_error}")
             return False
         with self._lock:
             try:
@@ -101,6 +134,8 @@ class CloudStateSync:
                 if ok:
                     self.last_push_at = datetime.now().isoformat()
                     self.last_error = ""
+                    if not self._is_empty_state(payload):
+                        self._remote_had_data = True
                 return ok
             except Exception as e:
                 self.last_error = str(e)
@@ -111,6 +146,9 @@ class CloudStateSync:
         """Agenda sincronização em background com debounce para não travar requisições."""
         if not self.is_enabled():
             return
+        if self._should_block_empty_push(payload, force=False):
+            logger.warning("🛡️ CloudSync ignorou agendamento de push vazio para proteger o backup remoto.")
+            return
         with self._lock:
             self._pending_payload = json.loads(json.dumps(payload, ensure_ascii=False))
             if self._timer is not None:
@@ -118,6 +156,18 @@ class CloudStateSync:
             self._timer = threading.Timer(self.debounce_seconds, self._flush_pending)
             self._timer.daemon = True
             self._timer.start()
+
+    def flush(self) -> bool:
+        """Executa imediatamente qualquer sincronização pendente antes do encerramento do processo."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            payload = self._pending_payload
+            self._pending_payload = None
+        if payload is not None:
+            return self.push_now(payload)
+        return False
 
     def _flush_pending(self) -> None:
         with self._lock:
@@ -132,14 +182,43 @@ class CloudStateSync:
         url = f"https://api.github.com/repos/{repo}/contents/{self.STATE_FILENAME}"
         req = urllib.request.Request(url, headers=self._headers(), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=20) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             self._remote_sha = body.get("sha")
+            remote_size = int(body.get("size") or 0)
+            if remote_size > 200:
+                self._remote_had_data = True
+
             encoded = (body.get("content") or "").replace("\n", "")
-            if not encoded:
-                return None
-            raw = base64.b64decode(encoded).decode("utf-8")
-            return json.loads(raw)
+            if encoded:
+                raw = base64.b64decode(encoded).decode("utf-8")
+                return json.loads(raw)
+
+            # Arquivos > 1 MB na Contents API do GitHub vêm com encoding='none' e content=''
+            # Fallback oficial: Git Blobs API (suporta até 100 MB) e depois download_url
+            if self._remote_sha:
+                blob_url = f"https://api.github.com/repos/{repo}/git/blobs/{self._remote_sha}"
+                blob_req = urllib.request.Request(blob_url, headers=self._headers(), method="GET")
+                with urllib.request.urlopen(blob_req, timeout=25) as blob_resp:
+                    blob_body = json.loads(blob_resp.read().decode("utf-8"))
+                blob_encoded = (blob_body.get("content") or "").replace("\n", "")
+                if blob_encoded:
+                    raw = base64.b64decode(blob_encoded).decode("utf-8")
+                    return json.loads(raw)
+
+            download_url = body.get("download_url")
+            if download_url:
+                dl_req = urllib.request.Request(download_url, headers=self._headers(), method="GET")
+                with urllib.request.urlopen(dl_req, timeout=25) as dl_resp:
+                    raw = dl_resp.read().decode("utf-8")
+                    if raw.strip():
+                        return json.loads(raw)
+
+            if remote_size > 0:
+                raise RuntimeError(
+                    f"Arquivo remoto {self.STATE_FILENAME} ({remote_size} bytes) retornou conteúdo vazio da API do GitHub."
+                )
+            return None
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -152,12 +231,17 @@ class CloudStateSync:
             try:
                 req_get = urllib.request.Request(url, headers=self._headers(), method="GET")
                 with urllib.request.urlopen(req_get, timeout=10) as r:
-                    self._remote_sha = json.loads(r.read().decode("utf-8")).get("sha")
+                    meta = json.loads(r.read().decode("utf-8"))
+                    self._remote_sha = meta.get("sha")
+                    if int(meta.get("size") or 0) > 200:
+                        self._remote_had_data = True
+                        if self._is_empty_state(payload):
+                            raise RuntimeError("Proteção anti-wipe: backup remoto existente não será sobrescrito por estado vazio.")
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     raise
 
-        content_str = json.dumps(payload, indent=2, ensure_ascii=False)
+        content_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         b64 = base64.b64encode(content_str.encode("utf-8")).decode("ascii")
         body: Dict[str, Any] = {
             "message": f"chore(state): sync bot_data.json ({datetime.now().strftime('%d/%m %H:%M')})",
@@ -173,7 +257,7 @@ class CloudStateSync:
             method="PUT",
         )
         try:
-            with urllib.request.urlopen(req_put, timeout=15) as resp:
+            with urllib.request.urlopen(req_put, timeout=20) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 self._remote_sha = (res.get("content") or {}).get("sha") or self._remote_sha
                 return True
@@ -192,7 +276,7 @@ class CloudStateSync:
                     headers=self._headers(),
                     method="PUT",
                 )
-                with urllib.request.urlopen(req_retry, timeout=15) as resp:
+                with urllib.request.urlopen(req_retry, timeout=20) as resp:
                     res = json.loads(resp.read().decode("utf-8"))
                     self._remote_sha = (res.get("content") or {}).get("sha")
                     return True
@@ -202,10 +286,18 @@ class CloudStateSync:
         gist_id = self._get_gist_id()
         url = f"https://api.github.com/gists/{gist_id}"
         req = urllib.request.Request(url, headers=self._headers(), method="GET")
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         file_obj = (body.get("files") or {}).get(self.STATE_FILENAME)
-        if not file_obj or not file_obj.get("content"):
+        if not file_obj:
+            return None
+        if file_obj.get("truncated") and file_obj.get("raw_url"):
+            raw_req = urllib.request.Request(file_obj["raw_url"], headers=self._headers(), method="GET")
+            with urllib.request.urlopen(raw_req, timeout=25) as raw_resp:
+                raw_txt = raw_resp.read().decode("utf-8")
+            if raw_txt.strip():
+                return json.loads(raw_txt)
+        if not file_obj.get("content"):
             return None
         return json.loads(file_obj["content"])
 
@@ -215,7 +307,7 @@ class CloudStateSync:
         body = {
             "files": {
                 self.STATE_FILENAME: {
-                    "content": json.dumps(payload, indent=2, ensure_ascii=False)
+                    "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                 }
             }
         }
@@ -225,7 +317,7 @@ class CloudStateSync:
             headers=self._headers(),
             method="PATCH",
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.status in (200, 201)
 
     def get_status(self) -> Dict[str, Any]:

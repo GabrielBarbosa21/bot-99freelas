@@ -130,11 +130,14 @@ class Database:
         projects = self._data.setdefault("projects", {})
         existing = projects.get(project_id, {})
         now_iso = datetime.now().isoformat()
+        final_desc = description or existing.get("description", "")
+        if status == "rejected" and len(final_desc) > 500:
+            final_desc = final_desc[:500].rstrip() + "..."
         projects[project_id] = {
             "id": project_id,
             "url": url,
             "title": title,
-            "description": description or existing.get("description", ""),
+            "description": final_desc,
             "category": category or existing.get("category", ""),
             "subcategory": subcategory or existing.get("subcategory", ""),
             "experience_level": experience_level or existing.get("experience_level", ""),
@@ -157,7 +160,29 @@ class Database:
             "first_seen_at": existing.get("first_seen_at", now_iso),
             "updated_at": now_iso,
         }
+        self._prune_old_rejected_projects(max_total=500, keep_recent=400)
         self._save()
+
+    def _prune_old_rejected_projects(self, max_total: int = 500, keep_recent: int = 400) -> int:
+        """Mantém o histórico enxuto removendo apenas projetos rejeitados antigos sem propostas associadas."""
+        projects = self._data.get("projects", {})
+        if len(projects) <= max_total:
+            return 0
+        protected_ids = {str(p.get("project_id")) for p in self._data.get("proposals", []) if p.get("project_id")}
+        protected_ids.update(str(k) for k in (self._data.get("tracked_my_proposals") or {}).keys())
+
+        removable = [
+            (pid, p.get("updated_at") or p.get("first_seen_at") or "")
+            for pid, p in projects.items()
+            if p.get("status") == "rejected" and str(pid) not in protected_ids
+        ]
+        removable.sort(key=lambda item: item[1])
+        to_remove = max(0, len(projects) - keep_recent)
+        removed = 0
+        for pid, _ in removable[:to_remove]:
+            projects.pop(pid, None)
+            removed += 1
+        return removed
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         """Retorna um projeto salvo pelo ID."""

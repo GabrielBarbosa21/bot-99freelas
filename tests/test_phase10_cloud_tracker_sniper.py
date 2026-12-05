@@ -71,6 +71,123 @@ class TestCard103CloudSync(unittest.TestCase):
                 self.assertTrue(local_db.is_project_seen("999"))
                 self.assertEqual(local_db.get_freelancer_profile()["name"], "Gabriel Nuvem")
 
+    def test_cloud_sync_pull_large_file_via_git_blob_and_anti_wipe_guard(self):
+        sync = CloudStateSync(debounce_seconds=0.1)
+        remote_state = {
+            "projects": {"1001": {"id": "1001", "title": "Projeto >1MB"}},
+            "proposals": [{"id": 1, "project_id": "1001", "status": "sent"}],
+            "daily_connections": {"2026-12-04": 13},
+            "search_config": {"max_connections_per_day": 20},
+        }
+        b64_blob = base64.b64encode(json.dumps(remote_state).encode("utf-8")).decode("ascii")
+
+        def fake_urlopen(req, timeout=15):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+
+            class FakeResp:
+                def __init__(self, payload):
+                    self._payload = payload
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self):
+                    return json.dumps(self._payload).encode("utf-8")
+
+            if "/contents/bot_data.json" in url:
+                # Simula resposta real da GitHub Contents API para arquivo > 1 MB
+                return FakeResp({
+                    "sha": "blobsha999",
+                    "size": 1150000,
+                    "encoding": "none",
+                    "content": "",
+                    "download_url": "https://raw.githubusercontent.com/test/bot_data.json",
+                })
+            if "/git/blobs/blobsha999" in url:
+                return FakeResp({"sha": "blobsha999", "encoding": "base64", "content": b64_blob})
+            raise AssertionError(f"URL inesperada: {url}")
+
+        with patch.dict(os.environ, {
+            "CLOUD_SYNC_ENABLED": "true",
+            "CLOUD_SYNC_REPO": "GabrielBarbosa21/bot-99freelas-state",
+            "CLOUD_SYNC_GIST_ID": "",
+            "GITHUB_TOKEN": "ghp_test",
+        }), patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            pulled = sync.pull()
+            self.assertIsNotNone(pulled)
+            self.assertEqual(pulled["search_config"]["max_connections_per_day"], 20)
+            self.assertIn("1001", pulled["projects"])
+
+            # Proteção anti-wipe: push com estado vazio deve ser bloqueado
+            empty_payload = {"projects": {}, "proposals": [], "daily_connections": {}, "tasks": []}
+            self.assertFalse(sync.push_now(empty_payload))
+            self.assertIn("anti-wipe", sync.last_error)
+
+    def test_cloudflare_403_not_treated_as_expired_session_and_trips_monitor_breaker(self):
+        import asyncio
+        import io
+        import urllib.error
+        from email.message import Message
+        from bot_99freelas.crawler.session import FreelasSession
+        from bot_99freelas.crawler.monitor import FreelasMonitor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = FreelasSession(cookies_path=Path(tmp) / "cookies.json")
+            sess.save_cookies({"JSESSIONID": "abc", "kmlicn": "xyz"})
+
+            hdrs = Message()
+            hdrs["Server"] = "cloudflare"
+            hdrs["CF-Ray"] = "test-ray-GRU"
+            cf_err = urllib.error.HTTPError(
+                url="https://www.99freelas.com.br/dashboard",
+                code=403,
+                msg="Forbidden",
+                hdrs=hdrs,
+                fp=io.BytesIO(b"<html>Just a moment... Cloudflare</html>"),
+            )
+            with patch("urllib.request.urlopen", side_effect=cf_err):
+                health = sess.verify_session_health(live_check=True, force=True)
+                self.assertTrue(health["valid"])
+                self.assertTrue(health.get("waf_blocked"))
+                self.assertFalse(health["live_verified"])
+
+            # HTTP 401 continua marcando sessão como inválida
+            err_401 = urllib.error.HTTPError(
+                url="https://www.99freelas.com.br/dashboard",
+                code=401,
+                msg="Unauthorized",
+                hdrs=Message(),
+                fp=io.BytesIO(b"Unauthorized"),
+            )
+            with patch("urllib.request.urlopen", side_effect=err_401):
+                health_401 = sess.verify_session_health(live_check=True, force=True)
+                self.assertFalse(health_401["valid"])
+
+            # Monitor não faz 3 retentativas em 403 e ativa circuit breaker após 2 hits
+            mon = FreelasMonitor()
+            calls = {"n": 0}
+
+            def raise_403(*args, **kwargs):
+                calls["n"] += 1
+                raise urllib.error.HTTPError(
+                    url="https://www.99freelas.com.br/projects",
+                    code=403,
+                    msg="Forbidden",
+                    hdrs=hdrs,
+                    fp=io.BytesIO(b"Forbidden"),
+                )
+
+            with patch("urllib.request.urlopen", side_effect=raise_403):
+                projs = asyncio.run(mon.fetch_latest_projects(targets_override=[
+                    ("t1", "https://www.99freelas.com.br/projects?q=a"),
+                    ("t2", "https://www.99freelas.com.br/projects?q=b"),
+                    ("t3", "https://www.99freelas.com.br/projects?q=c"),
+                    ("t4", "https://www.99freelas.com.br/projects?q=d"),
+                    ("t5", "https://www.99freelas.com.br/projects?q=e"),
+                ]))
+            self.assertEqual(projs, [])
+            # No máximo 2-3 chamadas (sem 3x retry em todas as 5 URLs = 15 chamadas)
+            self.assertLessEqual(calls["n"], 3)
+            self.assertGreaterEqual(mon._scan_waf_hits, 2)
+
 
 class TestCard104TrackerAndTelegramPrice(unittest.TestCase):
     def setUp(self):

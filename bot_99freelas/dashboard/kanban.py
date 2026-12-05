@@ -15,7 +15,6 @@ class KanbanManager:
     def _ensure_storage(self) -> None:
         if "tasks" not in db._data:
             db._data["tasks"] = []
-            db._save()
 
     def create_task(self, project_id: str, title: str, description: str = "") -> KanbanTask:
         """Cria uma nova tarefa no Kanban."""
