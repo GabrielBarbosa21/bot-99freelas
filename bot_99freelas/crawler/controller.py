@@ -1,6 +1,7 @@
 """Controlador do Monitor em segundo plano com Watchdog e Auto-Restart 24/7 (Card 5.1 & Card 7.2)."""
 
 import asyncio
+import shutil
 import time
 import threading
 from collections import deque
@@ -31,6 +32,8 @@ class MonitorController:
         self._last_scan_time: Optional[str] = None
         self._last_scan_ts: Optional[float] = None
         self._next_scan_ts: Optional[float] = None
+        self._last_chat_sync_time: Optional[str] = None
+        self._last_chat_sync_ts: Optional[float] = None
         self._last_scan_summary: Dict[str, Any] = {}
         self._scan_in_progress = False
         self._manual_scan_lock = threading.Lock()
@@ -164,6 +167,60 @@ class MonitorController:
         # Varredura bem-sucedida reseta o backoff do Watchdog
         self._current_backoff = self.initial_backoff_seconds
 
+    def record_chat_sync_event(self) -> None:
+        """Registra a última checagem do Chat ao Vivo (Card 14.4)."""
+        self._last_chat_sync_ts = time.time()
+        self._last_chat_sync_time = datetime.now().strftime("%H:%M:%S")
+
+    @staticmethod
+    def get_system_resources() -> Dict[str, Any]:
+        """Coleta métricas leves de RAM, disco e tamanho do banco na VPS sem dependências externas (Card 14.4)."""
+        res: Dict[str, Any] = {
+            "ram_used_mb": None,
+            "ram_total_mb": None,
+            "ram_percent": None,
+            "disk_used_gb": None,
+            "disk_total_gb": None,
+            "disk_percent": None,
+            "db_size_kb": 0.0,
+        }
+        try:
+            data_dir = settings.get_data_dir()
+            target = data_dir if data_dir.exists() else data_dir.parent
+            du = shutil.disk_usage(str(target))
+            if du.total > 0:
+                res["disk_used_gb"] = round(du.used / (1024 ** 3), 1)
+                res["disk_total_gb"] = round(du.total / (1024 ** 3), 1)
+                res["disk_percent"] = round((du.used / du.total) * 100.0, 1)
+        except Exception:
+            pass
+
+        try:
+            if db.file_path.exists():
+                res["db_size_kb"] = round(db.file_path.stat().st_size / 1024.0, 1)
+        except Exception:
+            pass
+
+        try:
+            # Linux /proc/meminfo (VPS / Docker)
+            mem_info: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0].endswith(":"):
+                        mem_info[parts[0][:-1]] = int(parts[1])
+            total_kb = mem_info.get("MemTotal", 0)
+            avail_kb = mem_info.get("MemAvailable", mem_info.get("MemFree", 0))
+            if total_kb > 0:
+                used_kb = max(0, total_kb - avail_kb)
+                res["ram_total_mb"] = int(round(total_kb / 1024.0))
+                res["ram_used_mb"] = int(round(used_kb / 1024.0))
+                res["ram_percent"] = round((used_kb / total_kb) * 100.0, 1)
+        except Exception:
+            pass
+
+        return res
+
     def trigger_scan_now(self) -> Dict[str, Any]:
         """Executa uma varredura imediata sob demanda no 99Freelas (Card 8.1)."""
         if not self._manual_scan_lock.acquire(blocking=False):
@@ -229,6 +286,11 @@ class MonitorController:
         if self.is_running and self._next_scan_ts:
             next_scan_in = max(0, int(self._next_scan_ts - time.time()))
         auto_cfg = db.get_auto_submit_config()
+        try:
+            from bot_99freelas.storage.cloud_sync import cloud_sync
+            cs_status = cloud_sync.get_status()
+        except Exception:
+            cs_status = {"enabled": False}
         return {
             "active": self.is_running,
             "running": self.is_running,
@@ -236,6 +298,7 @@ class MonitorController:
             "uptime_seconds": self.uptime_seconds,
             "interval_seconds": self._interval_seconds,
             "chat_interval_seconds": settings.CHAT_POLL_INTERVAL_SECONDS,
+            "last_chat_sync": self._last_chat_sync_time or "Aguardando",
             "next_scan_in_seconds": next_scan_in,
             "cycles_completed": self._cycles_count,
             "restart_count": self._restart_count,
@@ -252,6 +315,8 @@ class MonitorController:
             "session_valid": session_health["valid"],
             "session_message": session_health["message"],
             "session_live_verified": session_health.get("live_verified", False),
+            "system_resources": self.get_system_resources(),
+            "cloud_sync": cs_status,
         }
 
 

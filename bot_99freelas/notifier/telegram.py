@@ -486,6 +486,35 @@ class TelegramNotifier:
         cats = ", ".join(cfg.get("categories", [])) or "nenhuma"
         queries = ", ".join(cfg.get("search_queries", [])) or "nenhum"
         auto_cfg = db.get_auto_submit_config()
+
+        # Observabilidade VPS + Chat ao Vivo + CloudSync (Card 14.4)
+        scan_sec = int(st.get("interval_seconds") or 60)
+        scan_label = f"{scan_sec // 60}min" if scan_sec >= 60 and scan_sec % 60 == 0 else f"{scan_sec}s"
+        chat_sec = int(st.get("chat_interval_seconds") or 25)
+        last_chat = st.get("last_chat_sync") or "Aguardando"
+
+        sys_res = st.get("system_resources") or {}
+        infra_parts = []
+        if sys_res.get("ram_total_mb"):
+            infra_parts.append(
+                f"RAM {sys_res['ram_used_mb']}/{sys_res['ram_total_mb']} MB ({sys_res['ram_percent']}%)"
+            )
+        if sys_res.get("disk_total_gb"):
+            infra_parts.append(
+                f"Disco {sys_res['disk_used_gb']}/{sys_res['disk_total_gb']} GB ({sys_res['disk_percent']}%)"
+            )
+        if sys_res.get("db_size_kb"):
+            infra_parts.append(f"DB {sys_res['db_size_kb']:.0f} KB")
+        infra_line = " | ".join(infra_parts) if infra_parts else "Métricas locais"
+
+        cs = st.get("cloud_sync") or {}
+        if cs.get("enabled"):
+            last_push_raw = cs.get("last_push_at") or ""
+            push_hhmm = last_push_raw[11:16] if len(last_push_raw) >= 16 else "ativo"
+            cs_line = f"☁️ <b>Ativo</b> (sync: {push_hhmm})" if not cs.get("last_error") else f"⚠️ {_esc(str(cs['last_error'])[:60])}"
+        else:
+            cs_line = "Desativado"
+
         text = (
             "📊 <b>STATUS EM TEMPO REAL — BOT 99FREELAS</b>\n\n"
             f"• Monitor: {'🟢 <b>Ativo</b>' if st.get('running') else '⏸️ <b>Pausado</b>'} (Ciclos: {st.get('cycles_completed', 0)})\n"
@@ -495,8 +524,12 @@ class TelegramNotifier:
             f"• Gemini IA: {'✨ <b>' + _esc(gemini_service.model) + '</b>' if gemini_service.is_configured() else 'Off'}\n"
             f"• Conexões hoje: <b>{st.get('connections_used', 0)}/{st.get('max_connections', 3)}</b>\n"
             f"• Fila de aprovação: <b>{len(db.get_pending_proposals())}</b>\n"
-            f"• Última varredura: <b>{_esc(st.get('last_scan', '-'))}</b>\n"
+            f"• Última varredura: <b>{_esc(st.get('last_scan', '-'))}</b> (a cada {scan_label})\n"
             f"  └ Fontes: {s.get('urls_scanned', 0)} | Lidos: {s.get('total_found', 0)} | Novos: {s.get('new_found', 0)}\n\n"
+            f"🖥️ <b>VPS &amp; Chat ao Vivo:</b>\n"
+            f"• Chat ao Vivo: <b>a cada {chat_sec}s</b> (últ. ping: <b>{_esc(last_chat)}</b>)\n"
+            f"• Recursos: <code>{_esc(infra_line)}</code>\n"
+            f"• CloudSync: {cs_line}\n\n"
             f"🎯 <b>O que o bot está buscando agora:</b>\n"
             f"• Categorias: <code>{_esc(cats)}</code>\n"
             f"• Buscas (?q=): <code>{_esc(queries)}</code>\n"

@@ -111,6 +111,15 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 13.4**: Radar Proativo de Follow-up no Telegram (`dispatch_proactive_followup_alerts` em horário comercial 09h–21h com anti-spam 48h, teto diário e filtro automático de projetos fechados/cancelados).
 - [x] **Card 13.5**: Suíte de Testes Automatizados da Fase 13 (`test_phase13_conversion_boost.py`), auto-deploy na VPS São Paulo e validação em produção.
 
+---
+
+### 📌 Fase 14: Qualidade do Cliente, Chat Contextual, Aprendizado IA & Observabilidade VPS
+- [ ] **Card 14.1**: Qualidade do Cliente no Score (histórico de contratação, projetos pagos e último acesso).
+- [ ] **Card 14.2**: Chat IA com Contexto Completo (briefing + proposta enviada + botões rápidos `📋 Mini-Escopo` e `🛡️ Orçar Extra` no Telegram).
+- [ ] **Card 14.3**: Aprendizado Contínuo com Aprovações e Descartes Reais (few-shot no Gemini).
+- [x] **Card 14.4**: Observabilidade da VPS & Chat ao Vivo no `/status` do Telegram (RAM, disco, tamanho do DB, último ping do chat e CloudSync) + higiene do `.env` Docker.
+
+
 
 
 

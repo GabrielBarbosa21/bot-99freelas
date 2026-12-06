@@ -548,7 +548,9 @@ class FreelasMonitor:
         if not summary.get("waf_blocked"):
             try:
                 from bot_99freelas.chat.monitor import chat_monitor
+                from bot_99freelas.crawler.controller import monitor_controller
                 chat_res = await chat_monitor.sync_and_notify()
+                monitor_controller.record_chat_sync_event()
                 new_msgs = chat_res.get("new_client_messages", 0)
                 if new_msgs > 0:
                     self.log(f"💬 {new_msgs} nova(s) mensagem(ns) de cliente detectada(s) no chat do 99Freelas!")
@@ -670,7 +672,9 @@ class FreelasMonitor:
                     last_chat_tick = time.time()
                     try:
                         from bot_99freelas.chat.monitor import chat_monitor
+                        from bot_99freelas.crawler.controller import monitor_controller
                         chat_res = await chat_monitor.sync_and_notify()
+                        monitor_controller.record_chat_sync_event()
                         new_msgs = chat_res.get("new_client_messages", 0)
                         if new_msgs > 0:
                             self.log(f"💬 [Chat ao Vivo] {new_msgs} nova(s) mensagem(ns) de cliente detectada(s)!")
