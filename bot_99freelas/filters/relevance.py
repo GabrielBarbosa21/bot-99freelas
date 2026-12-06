@@ -52,13 +52,36 @@ class ProjectFilter:
         "aplicativo estilo", "sistema erp", "saas completo"
     ]
 
-    # Descarte automático e silencioso de categorias fora de escopo (design puro, redação, vídeo, etc.)
+    # Categorias explicitamente fora de desenvolvimento de software/automação
+    OUT_OF_SCOPE_CATEGORIES = {
+        "design & criação",
+        "fotografia & audiovisual",
+        "vendas & marketing",
+        "administração & contabilidade",
+        "suporte administrativo",
+        "advogados & leis",
+        "educação & consultoria",
+        "escrita",
+        "tradução",
+    }
+
+    # Descarte automático e silencioso de categorias fora de escopo (design puro, redação, vídeo, atendimento humano, etc.)
     OUT_OF_SCOPE_PATTERNS = [
-        r"\b(?:design de logo|logotipo|identidade visual|flyer|banner para redes sociais|cartão de visita)\b",
-        r"\b(?:edição de vídeo|edicao de video|editor de vídeo|editor de reels|after effects|premiere)\b",
-        r"\b(?:locução|locucao|locutor|gravação de voz|narração)\b",
-        r"\b(?:traduzir texto|tradução de inglês|redação de artigos|redator de artigos|artigos para blog|redação seo)\b",
-        r"\b(?:maquiagem|fotografia de produto|manicure)\b",
+        r"\b(?:design de logo|logotipo|identidade visual|flyer|banners? para redes sociais|cart[ãa]o de visita|design de interiores)\b",
+        r"\b(?:edi[çc][ãa]o de v[íi]deos?|editor(?:\(a\))? de v[íi]deos?|editor pro|editor de reels|editar \d+ reels|after effects|premiere|capcut)\b",
+        r"\b(?:videoclipe|v[íi]deo clipe|v[íi]deos? animados?|depoimento ugc|v[íi]deo ugc|motion design|cria[çc][ãa]o de v[íi]deo)\b",
+        r"\b(?:locu[çc][ãa]o|locutor|grava[çc][ãa]o de voz|narra[çc][ãa]o|narrador|dublagem)\b",
+        r"\b(?:roteiro (?:para|de) (?:v[íi]deo|anima[çc][ãa]o)|traduzir texto|tradu[çc][ãa]o de ingl[êe]s|reda[çc][ãa]o de artigos|redator de artigos|artigos para blog|reda[çc][ãa]o seo|legendas? para (?:instagram|redes sociais))\b",
+        r"\b(?:gest(?:or|[ãa]o) de tr[áa]fego|tr[áa]fego pago|meta ads|google ads|sdr\b|prospec[çc][ãa]o ativa)\b",
+        r"\b(?:assistente virtual|atendimento (?:remoto )?ao cliente|atendimento (?:na )?shopee)\b",
+        r"\b(?:advogad[oa]|execu[çc][õo]es judiciais|regulariza[çc][ãa]o de cnpj|topografia de terreno|maquiagem|fotografia de produto|manicure|pinturas? em geral)\b",
+    ]
+
+    # Indícios técnicos concretos de desenvolvimento/código (exclui menção isolada a 'IA' em vídeos/artes)
+    CODE_DEV_PATTERNS = [
+        r"\b(?:python|py|automação|automacao|automatizar|automation|bot|bots|chatbot|scraping|scraper|crawler|selenium|playwright)\b",
+        r"\b(?:api|apis|rest|fastapi|flask|django|webhook|endpoint|software|sistema web|aplicativo|app mobile|mvp)\b",
+        r"\b(?:desenvolvedor|programador|fullstack|full-stack|backend|back-end|frontend|front-end|react|next\.?js|node\.?js|typescript|javascript|n8n|supabase|postgresql|mysql|banco de dados)\b",
     ]
 
     # Stacks-alvo de altíssima afinidade (Python, Automação, APIs, Web Scraping, IA, Bots)
@@ -140,10 +163,18 @@ class ProjectFilter:
                     matched_tags=matched_stacks,
                 )
 
-        # 2. Descarte Automático de Categorias Fora de Escopo (Design puro, tradução, vídeo, redação)
-        # Só descarta se não contiver menção explícita a código/automação
-        has_dev_indication = any(re.search(pat, text_to_check) for pat, _ in self.TARGET_STACK_PATTERNS[:6])
+        # 2. Descarte Automático de Categorias/Demandas Fora de Escopo (Design puro, tradução, vídeo, atendimento humano)
+        # Só protege se houver indício concreto de código/automação (evita 'videoclipe com IA' passar pelo filtro)
+        has_dev_indication = any(re.search(pat, text_to_check) for pat in self.CODE_DEV_PATTERNS)
+        cat_low = (project.category or "").strip().lower()
         if not has_dev_indication:
+            if cat_low in self.OUT_OF_SCOPE_CATEGORIES:
+                return FilterResult(
+                    accepted=False,
+                    score=0.0,
+                    reasons=[f"Descartado: Categoria fora do escopo de desenvolvimento ({project.category})."],
+                    matched_tags=matched_stacks,
+                )
             for pat in self.OUT_OF_SCOPE_PATTERNS:
                 if re.search(pat, text_to_check):
                     return FilterResult(

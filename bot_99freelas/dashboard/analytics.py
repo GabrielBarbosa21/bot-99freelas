@@ -68,15 +68,46 @@ class ConversionAnalyticsService:
         tracked = db._data.get("tracked_my_proposals", {})
         conversations = db._data.get("chat_conversations", {})
 
-        # Mapeia projetos com resposta real no chat (via /my-proposals ou chat_conversations)
+        # Mapeia conversas por ID e por título para distinguir resposta real do cliente vs follow-up do freelancer
+        conv_by_id: Dict[str, Dict[str, Any]] = {}
+        conv_by_title: Dict[str, Dict[str, Any]] = {}
         replied_project_ids: Set[str] = set()
         replied_titles: Set[str] = set()
         accepted_project_ids: Set[str] = set()
 
+        for cid, conv in conversations.items():
+            conv_id_str = str(conv.get("conversation_id") or cid or "").strip()
+            pt = (conv.get("project_title") or "").strip().lower()
+            if conv_id_str:
+                conv_by_id[conv_id_str] = conv
+            if pt:
+                conv_by_title[pt] = conv
+            has_client_reply = (not bool(conv.get("sent_by_me"))) or bool(conv.get("received_at"))
+            if pt and has_client_reply:
+                replied_titles.add(pt)
+
+        def _tracked_has_client_reply(t: Dict[str, Any]) -> bool:
+            st_low = str(t.get("status_label") or "").lower()
+            if any(k in st_low for k in ("aceit", "andamento", "contratad", "escolhid")):
+                return True
+            cid = str(t.get("conversation_id") or "").strip()
+            t_title = str(t.get("project_title") or "").strip().lower()
+            conv = conv_by_id.get(cid) or (conv_by_title.get(t_title) if t_title else None)
+            msgs_cnt = int(t.get("messages_count") or 0)
+            if conv is not None:
+                if (not bool(conv.get("sent_by_me"))) or bool(conv.get("received_at")):
+                    return True
+                # Última mensagem foi enviada por você e nenhuma entrada de cliente foi registrada:
+                # 1 msg = proposta inicial; 2 msgs com última sua = proposta + 1 follow-up seu (0 msgs do cliente).
+                my_followups = int(conv.get("followup_count") or (1 if conv.get("last_followup_sent_at") else 0))
+                min_my_msgs = max(2 if msgs_cnt >= 2 else 1, 1 + my_followups)
+                return msgs_cnt > min_my_msgs
+            # Fallback quando não há registro em chat_conversations
+            return msgs_cnt >= 2
+
         for pid, t in tracked.items():
             st_low = str(t.get("status_label") or "").lower()
-            # No 99Freelas, enviar a proposta já gera 1 mensagem inicial sua; >= 2 indica retorno/conversa real
-            if int(t.get("messages_count") or 0) >= 2:
+            if _tracked_has_client_reply(t):
                 replied_project_ids.add(str(pid))
                 if t.get("project_title"):
                     replied_titles.add(str(t["project_title"]).strip().lower())
@@ -84,18 +115,13 @@ class ConversionAnalyticsService:
                 accepted_project_ids.add(str(pid))
                 replied_project_ids.add(str(pid))
 
-        for conv in conversations.values():
-            pt = (conv.get("project_title") or "").strip().lower()
-            has_client_reply = (not bool(conv.get("sent_by_me"))) or bool(conv.get("received_at"))
-            if pt and has_client_reply:
-                replied_titles.add(pt)
-
         projects_seen = len(projects)
         projects_approved = sum(1 for p in projects.values() if p.get("status") in ("approved", "proposal_sent"))
         pending_count = sum(1 for p in proposals if p.get("status") == "pending_approval")
         rejected_count = sum(1 for p in proposals if p.get("status") == "rejected")
+        canceled_count = sum(1 for p in proposals if p.get("status") == "canceled")
 
-        sent_props = [p for p in proposals if p.get("status") in ("sent", "accepted", "completed")]
+        sent_props = [p for p in proposals if p.get("status") in ("sent", "accepted", "completed", "canceled")]
 
         by_style: Dict[str, Dict[str, Any]] = {}
         by_strategy: Dict[str, Dict[str, Any]] = {}
@@ -167,7 +193,7 @@ class ConversionAnalyticsService:
             st_low = str(t.get("status_label") or "").lower()
             is_acc = any(k in st_low for k in ("aceit", "andamento", "contratad", "escolhid"))
             t_title = str(t.get("project_title") or "").strip().lower()
-            is_rep = is_acc or int(t.get("messages_count") or 0) >= 2 or (bool(t_title) and t_title in replied_titles)
+            is_rep = is_acc or _tracked_has_client_reply(t) or (bool(t_title) and t_title in replied_titles)
             if is_rep:
                 replied_total += 1
             if is_acc:
@@ -211,6 +237,7 @@ class ConversionAnalyticsService:
                 "proposals_sent": total_sent,
                 "proposals_replied": replied_total,
                 "proposals_accepted": accepted_total,
+                "proposals_canceled": canceled_count,
                 "proposals_rejected": rejected_count,
                 "approval_rate": approval_rate,
                 "reply_rate": reply_rate,

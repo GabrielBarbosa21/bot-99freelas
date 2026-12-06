@@ -118,12 +118,40 @@ class FreelasParser:
             re.search(r"flat_project_exclusive|projeto\s+exclusivo", b, re.I)
         )
 
+        # Extrai a categoria real exibida no card quando presente (evita classificar vagas de vídeo/marketing como dev)
+        b_meta = re.sub(
+            r'<div[^>]*class=["\'][^"\']*description[^"\']*["\'][^>]*>.*?</div>',
+            "",
+            b,
+            flags=re.S | re.I,
+        )
+        known_categories = [
+            "Web, Mobile & Software",
+            "Web, Mobile e Software",
+            "Design & Criação",
+            "Fotografia & Audiovisual",
+            "Vendas & Marketing",
+            "Administração & Contabilidade",
+            "Suporte Administrativo",
+            "Advogados & Leis",
+            "Engenharia & Arquitetura",
+            "Educação & Consultoria",
+            "Escrita",
+            "Tradução",
+        ]
+        detected_category = "Web, Mobile e Software"
+        b_meta_plain = unescape(re.sub(r"<[^>]+>", " ", b_meta))
+        for cat_name in known_categories:
+            if re.search(rf"(?<!\w){re.escape(cat_name)}(?!\w)", b_meta_plain, re.I):
+                detected_category = cat_name
+                break
+
         return Project(
             id=proj_id,
             url=url,
             title=title,
             description=desc,
-            category="Web, Mobile e Software",
+            category=detected_category,
             budget_min=b_min,
             budget_max=b_max,
             proposals_count=proposals_count,

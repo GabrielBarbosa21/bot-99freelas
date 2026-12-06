@@ -42,12 +42,23 @@ class ChatMonitor:
                 db._data["seen_chat_message_ids"] = seen_list[-500:]
             db._save()
 
-    def _save_conversation_state(self, conv_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _upsert_conversation_state(self, conv_id: str, payload: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+        """Atualiza uma conversa em memória somente quando houver mudança real de conteúdo."""
         convs = db._data.setdefault("chat_conversations", {})
-        existing = convs.get(str(conv_id), {})
-        merged = {**existing, **payload, "conversation_id": str(conv_id), "updated_at": datetime.now().isoformat()}
-        convs[str(conv_id)] = merged
-        db._save()
+        cid = str(conv_id)
+        existing = convs.get(cid)
+        if existing is not None:
+            changed = any(existing.get(k) != v for k, v in payload.items())
+            if not changed:
+                return existing, False
+        merged = {**(existing or {}), **payload, "conversation_id": cid, "updated_at": datetime.now().isoformat()}
+        convs[cid] = merged
+        return merged, True
+
+    def _save_conversation_state(self, conv_id: str, payload: Dict[str, Any], save: bool = True) -> Dict[str, Any]:
+        merged, changed = self._upsert_conversation_state(conv_id, payload)
+        if changed and save:
+            db._save()
         return merged
 
     def get_conversations(self) -> List[Dict[str, Any]]:
@@ -60,9 +71,10 @@ class ChatMonitor:
         """Sincroniza rapidamente a lista de conversas do 99Freelas sem disparar alertas duplicados."""
         try:
             recent = self.client.list_recent_conversations(limit=limit)
+            any_changed = False
             for item in recent:
                 conv_id = item["conversation_id"]
-                self._save_conversation_state(conv_id, {
+                _, changed = self._upsert_conversation_state(conv_id, {
                     "last_message_id": item["message_id"],
                     "sender_name": item["sender_name"],
                     "project_title": item["project_title"],
@@ -72,6 +84,10 @@ class ChatMonitor:
                     "timestamp_ms": item["timestamp_ms"],
                     "chat_url": item["chat_url"],
                 })
+                if changed:
+                    any_changed = True
+            if any_changed:
+                db._save()
         except Exception as e:
             logger.debug(f"Falha ao atualizar cache de conversas: {e}")
         return self.get_conversations()
@@ -169,13 +185,14 @@ class ChatMonitor:
 
         is_bootstrap = len(db._data.get("seen_chat_message_ids", [])) == 0
         incoming: List[ChatMessage] = []
+        any_state_changed = False
 
         for item in recent:
             conv_id = item["conversation_id"]
             msg_id = item["message_id"]
 
-            # Atualiza cache de conversas visível no Painel Web e /chat
-            self._save_conversation_state(conv_id, {
+            # Atualiza cache de conversas visível no Painel Web e /chat (sem gravar se nada mudou)
+            _, changed = self._upsert_conversation_state(conv_id, {
                 "last_message_id": msg_id,
                 "sender_name": item["sender_name"],
                 "project_title": item["project_title"],
@@ -185,6 +202,8 @@ class ChatMonitor:
                 "timestamp_ms": item["timestamp_ms"],
                 "chat_url": item["chat_url"],
             })
+            if changed:
+                any_state_changed = True
 
             if msg_id in self.processed_message_ids:
                 continue
@@ -227,6 +246,9 @@ class ChatMonitor:
                 is_from_me=False,
                 chat_url=item["chat_url"],
             ))
+
+        if any_state_changed:
+            db._save()
 
         return incoming
 

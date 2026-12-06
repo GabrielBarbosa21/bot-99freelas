@@ -369,7 +369,7 @@ class Database:
         results: List[Dict[str, Any]] = []
         for prop in reversed(proposals):
             st = str(prop.get("status") or "")
-            if status_filter == "sent" and st not in ("sent", "accepted", "completed"):
+            if status_filter == "sent" and st not in ("sent", "accepted", "completed", "canceled"):
                 continue
             elif status_filter == "rejected" and st != "rejected":
                 continue

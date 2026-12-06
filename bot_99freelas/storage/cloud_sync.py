@@ -8,6 +8,7 @@ Suporta:
 import os
 import json
 import base64
+import hashlib
 import logging
 import threading
 import urllib.request
@@ -25,17 +26,24 @@ class CloudStateSync:
 
     STATE_FILENAME = "bot_data.json"
 
-    def __init__(self, debounce_seconds: float = 15.0):
+    def __init__(self, debounce_seconds: float = 45.0):
         self.debounce_seconds = debounce_seconds
         self._lock = threading.Lock()
         self._timer: Optional[threading.Timer] = None
         self._pending_payload: Optional[Dict[str, Any]] = None
         self._remote_sha: Optional[str] = None
+        self._last_pushed_hash: Optional[str] = None
         self._remote_had_data: bool = False
         self._last_pull_failed: bool = False
         self.last_pull_at: Optional[str] = None
         self.last_push_at: Optional[str] = None
         self.last_error: str = ""
+
+    @staticmethod
+    def _payload_hash(payload: Dict[str, Any]) -> str:
+        """Gera hash determinístico do estado para evitar commits redundantes no GitHub."""
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _is_empty_state(payload: Optional[Dict[str, Any]]) -> bool:
@@ -99,6 +107,7 @@ class CloudStateSync:
             if isinstance(data, dict):
                 self.last_pull_at = datetime.now().isoformat()
                 self.last_error = ""
+                self._last_pushed_hash = self._payload_hash(data)
                 if not self._is_empty_state(data):
                     self._remote_had_data = True
                 logger.info(f"☁️ Estado restaurado da nuvem ({self.backend_name}).")
@@ -125,6 +134,9 @@ class CloudStateSync:
             self.last_error = "Push bloqueado pela proteção anti-wipe (estado local vazio com backup remoto existente)."
             logger.warning(f"🛡️ {self.last_error}")
             return False
+        current_hash = self._payload_hash(payload)
+        if not force and self._last_pushed_hash and current_hash == self._last_pushed_hash:
+            return True
         with self._lock:
             try:
                 if self._get_gist_id():
@@ -134,6 +146,7 @@ class CloudStateSync:
                 if ok:
                     self.last_push_at = datetime.now().isoformat()
                     self.last_error = ""
+                    self._last_pushed_hash = current_hash
                     if not self._is_empty_state(payload):
                         self._remote_had_data = True
                 return ok
@@ -148,6 +161,9 @@ class CloudStateSync:
             return
         if self._should_block_empty_push(payload, force=False):
             logger.warning("🛡️ CloudSync ignorou agendamento de push vazio para proteger o backup remoto.")
+            return
+        current_hash = self._payload_hash(payload)
+        if self._last_pushed_hash and current_hash == self._last_pushed_hash:
             return
         with self._lock:
             self._pending_payload = json.loads(json.dumps(payload, ensure_ascii=False))

@@ -110,6 +110,21 @@ class MyProposalsTracker:
         tracked = db._data.setdefault("tracked_my_proposals", {})
         is_bootstrap = len(tracked) == 0
         changes: List[Dict[str, Any]] = []
+        dirty = False
+        comparable_keys = (
+            "project_id",
+            "project_title",
+            "project_url",
+            "status_code",
+            "status_label",
+            "sent_date",
+            "offer_value",
+            "final_value",
+            "delivery_text",
+            "conversation_id",
+            "chat_url",
+            "messages_count",
+        )
 
         for item in remote_items:
             pid = item["project_id"]
@@ -117,7 +132,10 @@ class MyProposalsTracker:
             new_status = item["status_label"]
             prev_status = prev.get("status_label") if prev else None
 
-            tracked[pid] = {**item, "synced_at": datetime.now().isoformat()}
+            item_changed = prev is None or any(prev.get(k) != item.get(k) for k in comparable_keys)
+            if item_changed:
+                tracked[pid] = {**item, "synced_at": datetime.now().isoformat()}
+                dirty = True
 
             if is_bootstrap or not prev or prev_status == new_status:
                 continue
@@ -133,15 +151,18 @@ class MyProposalsTracker:
             }
             changes.append(change_info)
 
-            # Atualiza status interno das propostas e cria tarefa Kanban se aceita!
+            # Atualiza status interno das propostas separando cancelamento do cliente de rejeição real
             low_st = new_status.lower()
             is_accepted = any(k in low_st for k in ("aceit", "andamento", "contratad", "escolhid"))
-            is_rejected = any(k in low_st for k in ("rejeit", "recus", "cancel", "encerrad", "outro freelancer"))
+            is_canceled = any(k in low_st for k in ("cancel", "encerrad"))
+            is_rejected = (not is_canceled) and any(k in low_st for k in ("rejeit", "recus", "outro freelancer"))
 
-            if is_accepted or is_rejected:
+            if is_accepted or is_canceled or is_rejected:
+                new_local_status = "accepted" if is_accepted else ("canceled" if is_canceled else "rejected")
                 for local_p in db._data.get("proposals", []):
                     if str(local_p.get("project_id")) == str(pid):
-                        local_p["status"] = "accepted" if is_accepted else "rejected"
+                        local_p["status"] = new_local_status
+                        dirty = True
                         if is_accepted and item["offer_value"] > 0:
                             local_p["price"] = item["offer_value"]
 
@@ -160,7 +181,7 @@ class MyProposalsTracker:
             try:
                 from bot_99freelas.notifier.telegram import telegram_notifier, _esc
                 if telegram_notifier.enabled:
-                    icon = "🎉" if is_accepted else ("❌" if is_rejected else "👀")
+                    icon = "🎉" if is_accepted else ("🚫" if is_canceled else ("❌" if is_rejected else "👀"))
                     msg = (
                         f"{icon} <b>ATUALIZAÇÃO DE PROPOSTA NO 99FREELAS!</b>\n\n"
                         f"📌 <b>{_esc(item['project_title'])}</b>\n"
@@ -175,7 +196,8 @@ class MyProposalsTracker:
             except Exception as e:
                 logger.warning(f"Aviso alerta Telegram /my-proposals: {e}")
 
-        db._save()
+        if dirty or changes:
+            db._save()
         return {"total": len(remote_items), "changes": changes}
 
 

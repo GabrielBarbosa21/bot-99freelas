@@ -124,11 +124,17 @@ class FreelasMonitor:
                     _add(label, url)
 
         # 2. Buscas diretas por palavra-chave no 99Freelas (?q=...)
+        # Quando há uma categoria única configurada (ex.: web-mobile-e-software), aplica-a também nas buscas ?q=
+        # para evitar trazer vagas de vídeo/design/marketing/direito em termos amplos como 'ia' ou 'api'.
+        slug_cats = [str(c).strip() for c in categories if str(c).strip() and not str(c).strip().startswith("http")]
+        primary_cat = slug_cats[0] if len(slug_cats) == 1 else ""
         for q in search_queries:
             q = str(q).strip()
             if not q:
                 continue
             params = {"q": q, "order": sort_order}
+            if primary_cat:
+                params["categoria"] = primary_cat
             url = f"https://www.99freelas.com.br/projects?{urllib.parse.urlencode(params)}"
             _add(f"busca:'{q}'", url)
 
