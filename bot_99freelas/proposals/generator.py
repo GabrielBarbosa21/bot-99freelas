@@ -31,6 +31,23 @@ def strip_markdown_for_99freelas(text: str) -> str:
     return clean.strip()
 
 
+def is_proposal_text_complete(text: str, min_chars: int = 120) -> bool:
+    """Valida se a proposta está íntegra (sem truncamento no meio da frase/palavra nem placeholders)."""
+    clean = (text or "").strip()
+    if len(clean) < min_chars:
+        return False
+    # Rejeita placeholders óbvios deixados por IA
+    if re.search(r"\[(?:seu nome|nome|link|valor|prazo|portfolio|portfólio)\]", clean, re.I):
+        return False
+    # Verifica terminação limpa (pontuação final ou emoji/símbolo válido — nunca palavra cortada)
+    last_char = clean[-1]
+    if last_char in ".!?)\"'”»":
+        return True
+    if ord(last_char) > 127 and not last_char.isalpha():
+        return True
+    return False
+
+
 class GeneratedProposal(BaseModel):
     """Proposta gerada pronta para revisão e envio."""
     text: str = Field(description="Texto completo formatado da proposta")
@@ -94,15 +111,17 @@ class ProposalGenerator:
                         custom_instruction=custom_instruction,
                     )
                     if ai_text and len(ai_text.strip()) >= 60:
-                        return GeneratedProposal(
-                            text=strip_markdown_for_99freelas(ai_text),
-                            price=estimate.suggested_price,
-                            delivery_days=estimate.delivery_days,
-                            summary_hook=hook,
-                            scope_protection_clause=scope_clause,
-                            context=ctx,
-                            used_gemini=True,
-                        )
+                        cleaned_ai = strip_markdown_for_99freelas(ai_text)
+                        if is_proposal_text_complete(cleaned_ai, min_chars=60):
+                            return GeneratedProposal(
+                                text=cleaned_ai,
+                                price=estimate.suggested_price,
+                                delivery_days=estimate.delivery_days,
+                                summary_hook=hook,
+                                scope_protection_clause=scope_clause,
+                                context=ctx,
+                                used_gemini=True,
+                            )
             except Exception:
                 pass
 

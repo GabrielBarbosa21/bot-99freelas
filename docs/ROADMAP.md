@@ -102,6 +102,16 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [x] **Card 12.4**: Analytics de Conversão (`analytics.py`, aba **📊 Conversão** no Painel Web e `/conversao` no Telegram) com funil real, quebras por estilo/concorrência/preço/tag e diagnóstico IA.
 - [x] **Card 12.5**: Suíte de Testes Automatizados da Fase 12 (`test_phase12_conversion_engine.py`), validação JS e deploy em produção.
 
+---
+
+### 📌 Fase 13: Blindagem de Propostas, Alta Resposta & Velocidade Sniper na VPS
+- [x] **Card 13.1**: Blindagem Gemini (`maxOutputTokens=4096`, detecção `MAX_TOKENS`, exclusão de `thought` parts, `is_proposal_text_complete`), trava de qualidade obrigatória no Auto-Envio (`used_gemini=True` + texto completo) e correção do limite dinâmico no relatório WhatsApp.
+- [x] **Card 13.2**: Copywriting de Alta Resposta no `gemini.py` (5–7 linhas escaneáveis no celular, inclusão natural do portfólio real, fechamento de baixo atrito/risco zero + pergunta de 10s) e rejeição estrita de projetos não-dev no `evaluate_project()`.
+- [x] **Card 13.3**: Filtro Sniper Dev (`web-mobile-e-software` + buscas dev cirúrgicas), estratégia **Conquista (-30%)**, `max_proposals=15` e cadência rápida de **90s** na VPS São Paulo.
+- [x] **Card 13.4**: Radar Proativo de Follow-up no Telegram (`dispatch_proactive_followup_alerts` em horário comercial 09h–21h com anti-spam 48h, teto diário e filtro automático de projetos fechados/cancelados).
+- [x] **Card 13.5**: Suíte de Testes Automatizados da Fase 13 (`test_phase13_conversion_boost.py`), auto-deploy na VPS São Paulo e validação em produção.
+
+
 
 
 

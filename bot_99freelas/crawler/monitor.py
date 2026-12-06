@@ -77,6 +77,7 @@ class FreelasMonitor:
         self.pricing_calc = PricingCalculator()
         self.proposal_gen = ProposalGenerator(pricing_calc=self.pricing_calc, use_ai=True)
         self.last_hourly_report = time.time()
+        self.last_followup_check = time.time() - 6900.0
         self._last_session_alert_ts = 0.0
         self._waf_block_streak = 0
         self._scan_waf_hits = 0
@@ -420,11 +421,24 @@ class FreelasMonitor:
 
         self.log(f"   💰 Preço Estratégico: R$ {proposal.price:.2f} (Prazo: {proposal.delivery_days} dias)")
 
-        # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo e Score >= mínimo (ex: 90%)
+        # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo, Score >= mínimo E Trava de Qualidade IA OK (Card 13.1)
+        from bot_99freelas.proposals.generator import is_proposal_text_complete
         auto_cfg = db.get_auto_submit_config()
         auto_enabled = bool(auto_cfg["enabled"])
         auto_min_score = float(auto_cfg["min_score"])
-        if auto_enabled and eval_result.score >= auto_min_score:
+        auto_quality_ok = (
+            bool(proposal.used_gemini)
+            and bool(eval_result.ai_analysis)
+            and is_proposal_text_complete(proposal.text, min_chars=120)
+        )
+        if auto_enabled and eval_result.score >= auto_min_score and not auto_quality_ok:
+            self.log(
+                f"   🛡️ [TRAVA DE QUALIDADE] Auto-envio bloqueado para proposta #{prop_id} "
+                f"(used_gemini={proposal.used_gemini}, texto_completo={is_proposal_text_complete(proposal.text, min_chars=120)}) "
+                f"— enviada para revisão manual no Telegram.",
+                level="warning",
+            )
+        elif auto_enabled and eval_result.score >= auto_min_score and auto_quality_ok:
             self.log(
                 f"   ⚡ [AUTO-ENVIO ≥ {auto_min_score:.0f}%] Score {eval_result.score:.1f}/100 — "
                 f"Enviando proposta #{prop_id} diretamente no 99Freelas..."
@@ -588,8 +602,19 @@ class FreelasMonitor:
                     except Exception as e:
                         self.log(f"⚠️ Aviso rastreador /my-proposals: {e}", level="warning")
 
-                # Disparo periódico de relatório de 1 hora no WhatsApp e Telegram (Card 6.6 & Card 9.2)
+                # Radar proativo de Follow-up 18h-24h no Telegram (Card 13.4)
                 now_ts = time.time()
+                if not scan_summary.get("waf_blocked") and (now_ts - self.last_followup_check >= 7200):
+                    self.last_followup_check = now_ts
+                    try:
+                        from bot_99freelas.chat.monitor import chat_monitor
+                        fu_res = chat_monitor.dispatch_proactive_followup_alerts(max_per_run=1, max_per_day=3)
+                        if fu_res.get("sent_count", 0) > 0:
+                            self.log(f"🔁 {fu_res['sent_count']} alerta(s) proativo(s) de follow-up enviado(s) no Telegram!")
+                    except Exception as e:
+                        self.log(f"⚠️ Aviso radar proativo de follow-up: {e}", level="warning")
+
+                # Disparo periódico de relatório de 1 hora no WhatsApp e Telegram (Card 6.6 & Card 9.2)
                 if now_ts - self.last_hourly_report >= 3600:
                     self.last_hourly_report = now_ts
                     try:

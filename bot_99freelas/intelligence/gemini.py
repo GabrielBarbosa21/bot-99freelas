@@ -162,7 +162,7 @@ class GeminiService:
             ],
             "generationConfig": {
                 "temperature": 0.2 if json_mode else 0.7,
-                "maxOutputTokens": 1024,
+                "maxOutputTokens": 4096,
             },
         }
 
@@ -186,16 +186,29 @@ class GeminiService:
                     res_data = json.loads(resp.read().decode("utf-8"))
                     candidates = res_data.get("candidates", [])
                     if candidates:
-                        content = candidates[0].get("content", {})
+                        cand = candidates[0]
+                        finish_reason = str(cand.get("finishReason") or "").upper()
+                        content = cand.get("content", {})
                         parts = content.get("parts", [])
-                        if parts:
+                        text_chunks = [
+                            p.get("text", "")
+                            for p in parts
+                            if isinstance(p, dict) and p.get("text") and not p.get("thought")
+                        ]
+                        combined_text = "".join(text_chunks).strip()
+                        if finish_reason == "MAX_TOKENS":
+                            self.last_error = f"Resposta truncada por MAX_TOKENS no modelo {mod}."
+                            logger.warning(f"⚠️ {self.last_error} Tentando próximo fallback...")
+                            had_transient_error = True
+                            continue
+                        if combined_text:
                             self.last_error = ""
                             # Atualiza modelo fixado apenas se o anterior não era o atual e não houve erro transitório
                             if (self.model != mod or self.api_version != ver) and not had_transient_error:
                                 self.model = mod
                                 self.api_version = ver
                                 self.set_api_key(api_key, mod)
-                            return parts[0].get("text", "").strip()
+                            return combined_text
             except urllib.error.HTTPError as e:
                 err_msg = ""
                 try:
@@ -260,7 +273,10 @@ class GeminiService:
             "1. O projeto tem alta afinidade com as skills e cases reais do freelancer?\n"
             "2. O orçamento é compatível com a complexidade demandada?\n"
             "3. Há pegadinhas ou armadilhas de escopo ('sistema igual uber/ifood por 100 reais')?\n"
-            "4. Vale a pena gastar 1 das 3 conexões diárias do freelancer neste projeto?\n\n"
+            "4. Vale a pena investir uma conexão diária do freelancer neste projeto?\n"
+            "5. REJEIÇÃO ESTRITA FORA DE ESCOPO: Se o projeto NÃO for de desenvolvimento de software, automação, bot, scraping, API, dados, IA aplicada ou web/app "
+            "(ex.: design 3D/interiores, edição de vídeo, tráfego pago/Meta Ads, envelopamento, contabilidade ou emissão manual de nota fiscal, atendimento humano de WhatsApp, tradução, redação, TCC), "
+            "retorne OBRIGATORIAMENTE accepted=false e score <= 25.\n\n"
             "Responda estritamente em formato JSON com o seguinte esquema:\n"
             "{\n"
             '  "accepted": true/false,\n'
@@ -391,20 +407,20 @@ class GeminiService:
 
         style_guides = {
             "direta": (
-                "Estilo SUPER DIRETO E NATURAL: 5 a 7 linhas no total, como uma mensagem rápida e inteligente de um dev experiente. "
-                "Mostre que entendeu o pedido específico, informe valor + prazo e feche com 1 pergunta curta pra puxar papo."
+                "Estilo SUPER DIRETO (alta taxa de resposta no celular): 4 a 6 linhas curtas (~400 a 550 caracteres). "
+                "Mostre que entendeu o ponto exato, informe valor + prazo e feche com oferta rápida de risco zero + 1 pergunta de 10 segundos."
             ),
             "tecnica": (
-                "Estilo TÉCNICO E CONVERSACIONAL: 8 a 12 linhas, explicando de forma simples e prática como você resolveria o ponto técnico principal "
-                "(sem parecer TCC nem usar lista corporativa), trazendo confiança de quem já fez isso na prática."
+                "Estilo TÉCNICO E CONVERSACIONAL: 6 a 9 linhas (~550 a 750 caracteres), explicando de forma simples e prática como você resolveria o ponto técnico principal "
+                "(sem parecer TCC nem usar lista corporativa), trazendo segurança de quem já colocou isso em produção."
             ),
             "perguntas": (
-                "Estilo PAPO CONSULTIVO COM PERGUNTAS: 7 a 10 linhas, começando direto no ponto do projeto e "
+                "Estilo PAPO CONSULTIVO COM PERGUNTAS: 5 a 8 linhas, indo direto ao ponto do projeto e "
                 "fazendo exatamente 2 perguntas curtas e inteligentes que deixem o cliente com vontade de responder no chat."
             ),
             "equilibrada": (
-                "Estilo HUMANO E CONVERSACIONAL (padrão de alta conversão): 7 a 11 linhas no total, parágrafos curtos de 1 a 2 frases. "
-                "Tom leve, confiante e próximo — parece escrito na hora por um desenvolvedor real no Brasil, nunca por uma IA."
+                "Estilo HUMANO DE ALTA CONVERSÃO (leitura rápida no celular): 5 a 7 linhas no total (~450 a 650 caracteres), parágrafos de 1 a 2 frases curtas. "
+                "Tom leve, confiante e próximo — parece escrito na hora por um dev brasileiro real, nunca por IA."
             ),
         }
         chosen_guide = style_guides.get(style, style_guides["equilibrada"])
@@ -412,18 +428,19 @@ class GeminiService:
         profile_block = self._get_profile_prompt_block()
 
         system_prompt = (
-            "Você é o próprio desenvolvedor freelancer escrevendo uma mensagem real e humana para um cliente no 99Freelas.\n"
-            "O objetivo principal da proposta NÃO é despejar currículo — é fazer o cliente pensar 'esse cara leu mesmo meu pedido e sabe resolver' e te responder no chat.\n"
-            f"### SEU PERFIL E PORTFÓLIO REAL (use com naturalidade só quando agregar de verdade):\n{profile_block}\n\n"
+            "Você é o próprio desenvolvedor freelancer escrevendo uma mensagem curta, real e humana para um cliente no 99Freelas.\n"
+            "No 99Freelas o cliente recebe 30+ propostas e lê rápido no celular. Seu único objetivo aqui é fazer o cliente pensar "
+            "'esse cara entendeu exatamente o que eu preciso' e responder no chat AGORA.\n"
+            f"### SEU PERFIL E PORTFÓLIO REAL:\n{profile_block}\n\n"
             f"{chosen_guide}\n\n"
-            "Regras obrigatórias de escrita humana:\n"
-            "1. Abertura natural: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e vá DIRETO a um detalhe concreto do que o cliente pediu.\n"
-            "2. PROIBIDO clichês que entregam texto de IA/copia-e-cola: NUNCA escreva 'Li atentamente sua descrição', 'Fiquei muito interessado', 'É com grande satisfação', 'solução robusta e escalável', 'excelência', 'alinhamento inicial', 'homologação', 'fico à inteira disposição', 'conte comigo para transformar'.\n"
-            "3. Mostre como você resolveria em 2 ou 3 frases simples e concretas. Se algum case real do seu portfólio tiver relação direta, cite em 1 frase casual.\n"
-            "4. Informe o valor e o prazo de forma natural no meio da conversa (ex.: 'Consigo te entregar isso em X dias úteis por R$ Y, já com 7 dias de suporte pós-entrega pra qualquer ajuste.') e mencione de forma leve que extras futuros podem ser combinados à parte.\n"
-            "5. SEMPRE termine com 1 pergunta curta e específica sobre o projeto do cliente (fácil de responder em 10 segundos no chat do 99Freelas) para incentivar a resposta.\n"
-            "6. NÃO use placeholders ([Seu Nome], [Link]) e NÃO crie listas numeradas longas tipo '1. Alinhamento 2. Desenvolvimento 3. Entrega'.\n"
-            "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou ```. Use apenas texto natural com parágrafos curtos."
+            "Regras obrigatórias de alta resposta:\n"
+            "1. Abertura natural e direta: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e cite 1 detalhe específico do anúncio logo na 1ª frase.\n"
+            "2. PROIBIDO clichês de IA/robô: NUNCA escreva 'Li atentamente sua descrição', 'Fiquei muito interessado', 'É com grande satisfação', 'solução robusta e escalável', 'excelência', 'alinhamento inicial', 'homologação', 'fico à inteira disposição', 'conte comigo para transformar'.\n"
+            "3. Solução + prova real em 2 frases: explique de forma prática como você resolve. Quando o projeto envolver Web/React/Frontend/IA/Automação, inclua naturalmente 1 link real do seu portfólio acima (ex.: https://gabriel-repositorio-iota.vercel.app ou https://inova-med-7vfo.vercel.app) como prova rápida.\n"
+            "4. Valor + prazo em 1 frase natural: ex. 'Consigo entregar em X dias úteis por R$ Y, já com 7 dias de suporte pra ajustes do combinado (extras futuros combinamos à parte).'\n"
+            "5. FECHAMENTO DE BAIXO ATRITO (OBRIGATÓRIO): ofereça um próximo passo sem risco (ex.: 'Posso te mandar um esboço rápido do fluxo/estrutura ainda hoje pra você validar antes de fecharmos') e termine com 1 pergunta super fácil de responder em 10 segundos no chat.\n"
+            "6. SEJA ENXUTO: máximo 7 linhas curtas (~650 caracteres). Nunca deixe frases incompletas. NÃO use placeholders ([Seu Nome], [Link]) nem listas numeradas longas.\n"
+            "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou ```."
         )
 
         skills_str = ", ".join(project.skills_required) if project.skills_required else "Não especificadas"

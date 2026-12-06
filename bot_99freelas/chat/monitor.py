@@ -460,8 +460,22 @@ class ChatMonitor:
                 return float(p.get("price") or 0) or None, int(p.get("delivery_days") or 0) or None
         return None, None
 
+    def _is_conversation_project_closed(self, conv: Dict[str, Any]) -> bool:
+        """Verifica em /my-proposals se o projeto da conversa já foi fechado, cancelado ou rejeitado."""
+        cid = str(conv.get("conversation_id") or "")
+        title_low = (conv.get("project_title") or "").strip().lower()
+        closed_tokens = ("fechado", "cancelado", "rejeitad", "encerrad", "recusad")
+        for item in db._data.get("tracked_my_proposals", {}).values():
+            same_cid = bool(cid and str(item.get("conversation_id") or "") == cid)
+            same_title = bool(title_low and (item.get("project_title") or "").strip().lower() == title_low)
+            if same_cid or same_title:
+                st = str(item.get("status_label") or "").lower()
+                if any(tok in st for tok in closed_tokens):
+                    return True
+        return False
+
     def get_stale_followups(self, min_hours: Optional[float] = None) -> List[Dict[str, Any]]:
-        """Lista conversas paradas há >= min_hours (padrão 24h) prontas para follow-up sem spam (Card 12.2)."""
+        """Lista conversas paradas há >= min_hours (padrão 24h) prontas para follow-up sem spam (Card 12.2 & 13.4)."""
         threshold_h = float(
             min_hours
             if min_hours is not None
@@ -473,6 +487,9 @@ class ChatMonitor:
 
         convs = db._data.get("chat_conversations", {})
         for cid, conv in convs.items():
+            # Ignora projetos que já foram fechados/cancelados/rejeitados no 99Freelas
+            if self._is_conversation_project_closed(conv):
+                continue
             # Calcula última atividade real
             last_ts = 0.0
             ts_ms = int(conv.get("timestamp_ms") or 0)
@@ -608,6 +625,90 @@ class ChatMonitor:
             "followup_draft": "",
         })
         return True, f"Follow-up dispensado para conversa #{cid}."
+
+    def dispatch_proactive_followup_alerts(
+        self,
+        max_per_run: int = 1,
+        max_per_day: int = 3,
+        business_hours_only: bool = True,
+        min_hours: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Envia lembrete proativo de follow-up no Telegram com rascunho IA e botões de 1 clique (Card 13.4)."""
+        if not telegram_notifier.enabled:
+            return {"sent_count": 0, "skipped_reason": "telegram_disabled", "conversation_ids": []}
+
+        now_dt = datetime.now()
+        if business_hours_only and not (9 <= now_dt.hour <= 21):
+            return {"sent_count": 0, "skipped_reason": "outside_business_hours", "conversation_ids": []}
+
+        today_key = now_dt.strftime("%Y-%m-%d")
+        counts_map = db._data.setdefault("followup_alert_counts", {})
+        sent_today = int(counts_map.get(today_key) or 0)
+        if sent_today >= max_per_day:
+            return {"sent_count": 0, "skipped_reason": "daily_limit_reached", "conversation_ids": []}
+
+        candidates = self.get_stale_followups(min_hours=min_hours)
+        if not candidates:
+            return {"sent_count": 0, "skipped_reason": "no_stale_conversations", "conversation_ids": []}
+
+        now_ts = now_dt.timestamp()
+        sent_ids: List[str] = []
+        convs = db._data.get("chat_conversations", {})
+
+        for item in candidates:
+            if len(sent_ids) >= max_per_run or (sent_today + len(sent_ids)) >= max_per_day:
+                break
+            cid = str(item["conversation_id"])
+            conv = convs.get(cid, {})
+
+            # Anti-spam: não reenviar alerta proativo da mesma conversa dentro de 48h
+            last_alert_raw = conv.get("followup_alerted_at")
+            if last_alert_raw:
+                try:
+                    if (now_ts - datetime.fromisoformat(str(last_alert_raw)).timestamp()) < (48 * 3600.0):
+                        continue
+                except Exception:
+                    pass
+
+            ok_gen, draft_txt, used_gem = self.generate_followup_for_conversation(cid)
+            if not ok_gen or not draft_txt:
+                continue
+
+            hours_h = int(round(float(item.get("hours_silent") or 24)))
+            sender = _esc(item.get("sender_name") or "Cliente")
+            title = _esc(item.get("project_title") or "Projeto 99Freelas")
+            price_line = f" • 💰 R$ {float(item['price']):.2f}" if item.get("price") else ""
+            ai_tag = "🤖 Gemini IA" if used_gem else "📝 Sugestão"
+
+            msg = (
+                f"🔁 <b>RADAR DE FOLLOW-UP PROATIVO</b>\n"
+                f"<i>Conversa parada há {hours_h}h{price_line}</i>\n\n"
+                f"👤 <b>{sender}</b>\n"
+                f"📌 {title}\n\n"
+                f"<b>{ai_tag} pronta para enviar:</b>\n"
+                f"<i>{_esc(draft_txt)}</i>"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": "📤 Enviar Follow-up", "callback_data": f"fu:send:{cid}"},
+                        {"text": "✨ Reescrever", "callback_data": f"fu:gen:{cid}:0"},
+                    ],
+                    [
+                        {"text": "🔕 Ignorar", "callback_data": f"fu:dismiss:{cid}:0"},
+                        {"text": "🌐 Abrir Chat", "url": item.get("chat_url") or f"https://www.99freelas.com.br/talk/{cid}"},
+                    ],
+                ]
+            }
+            if telegram_notifier.send_message_sync(msg, reply_markup=kb):
+                self._save_conversation_state(cid, {"followup_alerted_at": datetime.now().isoformat()})
+                sent_ids.append(cid)
+
+        if sent_ids:
+            counts_map[today_key] = sent_today + len(sent_ids)
+            db._save()
+
+        return {"sent_count": len(sent_ids), "skipped_reason": "", "conversation_ids": sent_ids}
 
     # --- Fase 12: Assistente de Fechamento no Chat (Card 12.3) ---
 

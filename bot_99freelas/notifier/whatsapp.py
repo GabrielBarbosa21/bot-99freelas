@@ -164,7 +164,7 @@ class WhatsAppNotifier:
             f"• Qualificados/Aprovados: *{metrics['projects_approved']}*\n"
             f"• Descartados pelo filtro: *{metrics['projects_rejected']}*\n"
             f"{reasons_summary}\n"
-            f"⚡ *Conexões Diárias:* {metrics['connections_used_today']}/{settings.MAX_CONNECTIONS_PER_DAY} "
+            f"⚡ *Conexões Diárias:* {metrics['connections_used_today']}/{db.get_max_connections_per_day()} "
             f"(Restam: *{metrics['connections_remaining']}*)\n"
             f"📋 *Fila de Propostas:* *{metrics['pending_proposals']}* aguardando revisão\n\n"
             f"💡 _Para ver a fila, digite *FILA*. Para responder cliente, digite */r <msg>*._"
@@ -188,11 +188,12 @@ class WhatsAppNotifier:
             success, msg = db.approve_proposal(prop_id)
             if success:
                 used = db.get_today_connections_used()
-                remaining = max(0, settings.MAX_CONNECTIONS_PER_DAY - used)
+                max_c = db.get_max_connections_per_day()
+                remaining = max(0, max_c - used)
                 return (
                     f"🚀 *Proposta #{prop_id} Aprovada com Sucesso!*\n\n"
                     f"A proposta foi despachada para o 99Freelas.\n"
-                    f"⚡ Conexões usadas hoje: *{used}/{settings.MAX_CONNECTIONS_PER_DAY}* (Restam: {remaining})"
+                    f"⚡ Conexões usadas hoje: *{used}/{max_c}* (Restam: {remaining})"
                 )
             else:
                 return f"⚠️ *Não foi possível aprovar a proposta #{prop_id}:*\n{msg}"
@@ -211,12 +212,13 @@ class WhatsAppNotifier:
         if cmd_lower in ("status", "fila", "conexoes", "conexões"):
             pending = db.get_pending_proposals()
             used = db.get_today_connections_used()
-            remaining = max(0, settings.MAX_CONNECTIONS_PER_DAY - used)
+            max_c = db.get_max_connections_per_day()
+            remaining = max(0, max_c - used)
             pending_count = len(pending)
 
             reply = (
                 f"📊 *STATUS DA OPERAÇÃO*\n\n"
-                f"⚡ *Conexões Hoje:* {used}/{settings.MAX_CONNECTIONS_PER_DAY} (Restam: {remaining})\n"
+                f"⚡ *Conexões Hoje:* {used}/{max_c} (Restam: {remaining})\n"
                 f"📋 *Fila de Aprovação:* {pending_count} propostas pendentes\n"
             )
             if pending:

@@ -426,8 +426,14 @@ class TestCard105FreshnessSniperAndTelegramFilters(unittest.TestCase):
                 alert_calls.append((a, kw))
                 return True
 
+            fake_ai_prop = (
+                "Oi Ana, tudo bem? Vi que você precisa de um script Python com FastAPI e automação urgente em 2 dias.\n\n"
+                "Consigo estruturar a API e a rotina de automação com testes e logs claros, entregando em 2 dias úteis por R$ 420,00 com 7 dias de suporte.\n\n"
+                "Posso te mandar um esboço rápido do fluxo ainda hoje — você já tem o ambiente ou prefere alinhar os acessos aqui?"
+            )
             with patch("bot_99freelas.intelligence.gemini.gemini_service.is_configured", return_value=True), \
                  patch("bot_99freelas.intelligence.gemini.gemini_service.evaluate_project", return_value={"score": 96, "accepted": True, "reason": "Excelente fit Python"}), \
+                 patch("bot_99freelas.intelligence.gemini.gemini_service.generate_proposal", return_value=fake_ai_prop), \
                  patch("bot_99freelas.crawler.parser.FreelasParser.fetch_and_enrich_project", return_value=(p_good, {})), \
                  patch("bot_99freelas.crawler.monitor.telegram_notifier.send_auto_submitted_confirmation", side_effect=fake_confirm), \
                  patch("bot_99freelas.crawler.monitor.telegram_notifier.send_proposal_alert", side_effect=fake_alert):
