@@ -235,6 +235,7 @@ class MonitorController:
             "scan_in_progress": self._scan_in_progress,
             "uptime_seconds": self.uptime_seconds,
             "interval_seconds": self._interval_seconds,
+            "chat_interval_seconds": settings.CHAT_POLL_INTERVAL_SECONDS,
             "next_scan_in_seconds": next_scan_in,
             "cycles_completed": self._cycles_count,
             "restart_count": self._restart_count,

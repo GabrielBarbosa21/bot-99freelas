@@ -67,8 +67,13 @@ class FreelasMonitor:
         check_interval_seconds: int = 60,
         auto_send_threshold_score: float = 80.0,
         log_callback: Optional[Callable[[str], None]] = None,
+        chat_interval_seconds: Optional[int] = None,
     ):
         self.check_interval_seconds = check_interval_seconds
+        self.chat_interval_seconds = max(
+            10,
+            int(chat_interval_seconds if chat_interval_seconds is not None else settings.CHAT_POLL_INTERVAL_SECONDS),
+        )
         self.auto_send_threshold_score = auto_send_threshold_score
         self.log_callback = log_callback
         self.stop_requested = False
@@ -556,7 +561,7 @@ class FreelasMonitor:
         """Inicia o ciclo contínuo de monitoramento resiliente 24h."""
         self.log("=" * 65)
         self.log(" 🤖 MONITOR 24H RESILIENTE DO 99FREELAS EM EXECUÇÃO")
-        self.log(f" ⏱️ Intervalo de Varredura: a cada {self.check_interval_seconds} segundos")
+        self.log(f" ⏱️ Varredura de Projetos: a cada {self.check_interval_seconds}s | 💬 Chat ao Vivo: a cada {self.chat_interval_seconds}s")
         self.log(f" 🔌 Conexões Usadas Hoje: {db.get_today_connections_used()} / {db.get_max_connections_per_day()}")
         self.log("=" * 65)
 
@@ -648,12 +653,28 @@ class FreelasMonitor:
             else:
                 self._waf_block_streak = 0
                 wait_seconds = self.check_interval_seconds
-                self.log(f"⏳ Aguardando {wait_seconds}s para a próxima varredura...")
+                self.log(
+                    f"⏳ Aguardando {wait_seconds}s para a próxima varredura "
+                    f"(💬 chat ao vivo checado a cada {self.chat_interval_seconds}s)..."
+                )
 
-            # Sono fracionado para responder instantaneamente ao pedido de parada
+            # Sono fracionado com polling leve de chat ao vivo entre ciclos de busca
+            last_chat_tick = time.time()
             for _ in range(wait_seconds):
                 if self.stop_requested:
                     break
                 await asyncio.sleep(1)
+                if self.stop_requested or scan_summary.get("waf_blocked"):
+                    continue
+                if (time.time() - last_chat_tick) >= self.chat_interval_seconds:
+                    last_chat_tick = time.time()
+                    try:
+                        from bot_99freelas.chat.monitor import chat_monitor
+                        chat_res = await chat_monitor.sync_and_notify()
+                        new_msgs = chat_res.get("new_client_messages", 0)
+                        if new_msgs > 0:
+                            self.log(f"💬 [Chat ao Vivo] {new_msgs} nova(s) mensagem(ns) de cliente detectada(s)!")
+                    except Exception as e:
+                        self.log(f"⚠️ Aviso chat ao vivo: {e}", level="warning")
 
         self.log("🛑 Ciclo de monitoramento finalizado.")

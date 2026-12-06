@@ -88,6 +88,9 @@ class Settings(BaseModel):
     MONITOR_CHECK_INTERVAL_SECONDS: int = Field(
         default_factory=lambda: int(os.getenv("MONITOR_CHECK_INTERVAL_SECONDS", "60"))
     )
+    CHAT_POLL_INTERVAL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("CHAT_POLL_INTERVAL_SECONDS", "25"))
+    )
     SESSION_HEALTH_TTL_SECONDS: int = Field(
         default_factory=lambda: int(os.getenv("SESSION_HEALTH_TTL_SECONDS", "300"))
     )

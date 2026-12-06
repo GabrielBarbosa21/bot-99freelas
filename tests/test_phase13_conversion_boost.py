@@ -194,6 +194,34 @@ class TestPhase13ConversionBoost(unittest.TestCase):
         report = ws.generate_hourly_report()
         self.assertIn("/20", report)
 
+    def test_live_chat_polls_independently_during_long_scan_wait(self):
+        mon = FreelasMonitor(check_interval_seconds=25, chat_interval_seconds=10)
+        chat_calls = {"n": 0}
+        fake_now = {"t": 1000.0}
+
+        async def fake_scan(cycle_label="Ciclo #1"):
+            return {"waf_blocked": False, "total_found": 0, "new_found": 0}
+
+        async def fake_sleep(_sec):
+            fake_now["t"] += 1.0
+            if fake_now["t"] >= 1022.0:
+                mon.stop()
+
+        async def fake_chat_sync():
+            chat_calls["n"] += 1
+            return {"new_client_messages": 1}
+
+        with patch.object(mon, "run_single_scan", side_effect=fake_scan), \
+             patch("bot_99freelas.crawler.monitor.asyncio.sleep", side_effect=fake_sleep), \
+             patch("bot_99freelas.crawler.monitor.time.time", side_effect=lambda: fake_now["t"]), \
+             patch("bot_99freelas.crawler.session.session_manager.verify_session_health", return_value={"valid": True, "message": "ok"}), \
+             patch("bot_99freelas.crawler.proposals_tracker.my_proposals_tracker.sync_and_notify", return_value={"changes": []}), \
+             patch("bot_99freelas.chat.monitor.chat_monitor.sync_and_notify", side_effect=fake_chat_sync):
+            asyncio.run(mon.run_loop(single_run=False))
+
+        # Durante 22s de espera (com chat_interval=10s), o chat ao vivo deve ter sincronizado 2 vezes!
+        self.assertEqual(chat_calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
