@@ -21,6 +21,7 @@ class ClientProfile(BaseModel):
     projects_awarded: int = Field(default=0, ge=0)  # Quantos projetos já contratou
     rating: Optional[float] = Field(default=None, ge=0.0, le=5.0)
     reviews_count: int = Field(default=0, ge=0)
+    last_seen: Optional[str] = None
 
     @property
     def hiring_rate(self) -> float:

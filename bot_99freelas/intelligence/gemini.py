@@ -252,8 +252,10 @@ class GeminiService:
             parts.append(f"Principais Skills: {prof['skills']}")
         if prof.get("portfolio_cases"):
             parts.append(f"Cases Reais / Portfólio:\n{prof['portfolio_cases']}")
+        if prof.get("portfolio_url"):
+            parts.append(f"Site Portfólio: {prof['portfolio_url']}")
         if prof.get("github_url"):
-            parts.append(f"GitHub/Portfólio: {prof['github_url']}")
+            parts.append(f"GitHub: {prof['github_url']}")
         if prof.get("differentials"):
             parts.append(f"Diferenciais: {prof['differentials']}")
         if prof.get("tone_of_voice"):

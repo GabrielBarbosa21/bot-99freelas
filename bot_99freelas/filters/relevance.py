@@ -81,19 +81,23 @@ class ProjectFilter:
     CODE_DEV_PATTERNS = [
         r"\b(?:python|py|automação|automacao|automatizar|automation|bot|bots|chatbot|scraping|scraper|crawler|selenium|playwright)\b",
         r"\b(?:api|apis|rest|fastapi|flask|django|webhook|endpoint|software|sistema web|aplicativo|app mobile|mvp)\b",
-        r"\b(?:desenvolvedor|programador|fullstack|full-stack|backend|back-end|frontend|front-end|react|next\.?js|node\.?js|typescript|javascript|n8n|supabase|postgresql|mysql|banco de dados)\b",
+        r"\b(?:desenvolvedor|programador|fullstack|full-stack|backend|back-end|frontend|front-end|react|react native|expo|next\.?js|node\.?js|typescript|javascript|java|spring boot|n8n|supabase|postgresql|mysql|banco de dados)\b",
+        r"\b(?:qa|quality assurance|pytest|bug report|relat[óo]rio de bugs|testes? de software|testes? automatizados?|testes? funcionais|testes? de qa|homologa[çc][ãa]o de sistema)\b",
     ]
 
-    # Stacks-alvo de altíssima afinidade (Python, Automação, APIs, Web Scraping, IA, Bots)
+    # Stacks-alvo de altíssima afinidade (Python, Automação, APIs, Web Scraping, IA, Bots, QA/UX, Mobile, Java)
     TARGET_STACK_PATTERNS = [
         (r"\b(?:python|py)\b", "Python"),
         (r"\b(?:automação|automacao|automatizar|automation)\b", "Automação"),
-        (r"\b(?:bot|bots|chatbot|telegram bot|whatsapp bot)\b", "Bots"),
+        (r"\b(?:bot|bots|chatbot|telegram bot|whatsapp bot|whatsapp|telegram)\b", "Bots"),
         (r"\b(?:scraping|scraper|crawler|raspar|extrair dados|selenium|playwright)\b", "Web Scraping"),
         (r"\b(?:api|apis|rest|fastapi|flask|django|webhook|endpoint)\b", "APIs & Backend"),
-        (r"\b(?:ia|inteligência artificial|inteligencia artificial|llm|chatgpt|openai|gemini)\b", "Inteligência Artificial"),
+        (r"\b(?:ia|inteligência artificial|inteligencia artificial|llm|chatgpt|openai|gemini|yolo)\b", "Inteligência Artificial"),
         (r"\b(?:script|scripts|planilha|excel|pandas|csv)\b", "Scripts & Dados"),
         (r"\b(?:javascript|typescript|node|react|fullstack)\b", "Desenvolvimento Web"),
+        (r"\b(?:qa|quality assurance|testes? de software|testes? automatizados?|testes? funcionais|testes? de qa|usabilidade|bug report|relat[óo]rio de bugs|pytest)\b", "QA & Testes"),
+        (r"\b(?:react native|expo|app mobile|aplicativo m[óo]vel|android|ios)\b", "Mobile"),
+        (r"\b(?:java|spring boot|spring)\b", "Java"),
     ]
 
     # Termos indicativos de entrega ágil (1 a 3 dias) para conquista rápida de avaliações 5 estrelas
@@ -130,20 +134,35 @@ class ProjectFilter:
                     matched_stacks.append(label)
         return matched_stacks
 
-    def evaluate(self, project: Project, force_ai: bool = False) -> FilterResult:
-        reasons: List[str] = []
-        warnings: List[str] = []
-        text_to_check = f"{project.title} {project.description}".lower()
+    @staticmethod
+    def _is_client_recently_online(last_seen: Optional[str]) -> bool:
+        """Detecta se o cliente visualizou o projeto recentemente (agora, minutos, hoje ou até 2h)."""
+        text = (last_seen or "").strip().lower()
+        if not text:
+            return False
+        if any(k in text for k in ("agora", "online", "poucos segundos", "instante", "minuto", "hoje")):
+            return True
+        m_hour = re.search(r"(\d+)\s*hora", text)
+        if m_hour:
+            try:
+                return int(m_hour.group(1)) <= 2
+            except ValueError:
+                return False
+        if "uma hora" in text or "1h" in text or "2h" in text:
+            return True
+        return False
 
-        # Configurações dinâmicas de busca (Card 6.3)
+    def pre_screen(self, project: Project, force_ai: bool = False) -> Optional[FilterResult]:
+        """Pré-triagem rápida e gratuita (sem rede nem Gemini) antes do enriquecimento da página (Card 15.1)."""
+        text_to_check = f"{project.title} {project.description}".lower()
         cfg = db.get_search_config() if db else {}
         active_blacklist = cfg.get("blacklist_keywords", [])
         active_targets = cfg.get("target_keywords", [])
         max_prop_limit = cfg.get("max_proposals", self.max_proposals)
         min_budget_limit = cfg.get("min_budget", self.min_budget)
+        skip_exclusive = bool(cfg.get("skip_exclusive_projects", False))
         matched_stacks = self._detect_matched_tags(text_to_check, active_targets)
 
-        # 0. Blacklist Granular do Usuário (Card 6.3)
         for bad_kw in active_blacklist:
             if bad_kw and bad_kw.lower() in text_to_check:
                 return FilterResult(
@@ -153,7 +172,6 @@ class ProjectFilter:
                     matched_tags=matched_stacks,
                 )
 
-        # 1. Checagem de Spam / Golpes
         for pattern in self.SPAM_PATTERNS:
             if re.search(pattern, text_to_check):
                 return FilterResult(
@@ -163,8 +181,15 @@ class ProjectFilter:
                     matched_tags=matched_stacks,
                 )
 
-        # 2. Descarte Automático de Categorias/Demandas Fora de Escopo (Design puro, tradução, vídeo, atendimento humano)
-        # Só protege se houver indício concreto de código/automação (evita 'videoclipe com IA' passar pelo filtro)
+        if project.is_exclusive and skip_exclusive and not force_ai:
+            return FilterResult(
+                accepted=False,
+                score=15.0,
+                reasons=["Descartado: Projeto exclusivo para assinantes Pro/Plus (skip_exclusive_projects ativo)."],
+                warnings=["🔒 Projeto exclusivo Pro/Plus."],
+                matched_tags=matched_stacks,
+            )
+
         has_dev_indication = any(re.search(pat, text_to_check) for pat in self.CODE_DEV_PATTERNS)
         cat_low = (project.category or "").strip().lower()
         if not has_dev_indication:
@@ -184,9 +209,6 @@ class ProjectFilter:
                         matched_tags=matched_stacks,
                     )
 
-        score = 65.0  # Base inicial equilibrada
-
-        # 3. Concorrência Excessiva (Preservação de Conexões)
         if project.proposals_count > max_prop_limit and not force_ai:
             return FilterResult(
                 accepted=False,
@@ -194,7 +216,49 @@ class ProjectFilter:
                 reasons=[f"Muitas propostas ({project.proposals_count} > {max_prop_limit}). Desperdício de conexão para perfil inicial."],
                 matched_tags=matched_stacks,
             )
-        elif project.proposals_count > max_prop_limit and force_ai:
+
+        budget = project.budget_average
+        if budget is not None and not force_ai:
+            if budget < min_budget_limit:
+                return FilterResult(
+                    accepted=False,
+                    score=20.0,
+                    reasons=[f"Orçamento médio (R$ {budget:.2f}) abaixo do piso mínimo configurado (R$ {min_budget_limit:.2f})."],
+                    matched_tags=matched_stacks,
+                )
+            for complex_kw in self.EXPENSIVE_SCOPE_KEYWORDS:
+                if complex_kw in text_to_check and budget < 400.0:
+                    return FilterResult(
+                        accepted=False,
+                        score=15.0,
+                        reasons=[f"Escopo complexo ('{complex_kw}') incompatível com orçamento irrealista de R$ {budget:.2f}."],
+                        matched_tags=matched_stacks,
+                    )
+        return None
+
+    def evaluate(self, project: Project, force_ai: bool = False) -> FilterResult:
+        reasons: List[str] = []
+        warnings: List[str] = []
+        text_to_check = f"{project.title} {project.description} {' '.join(project.skills_required)}".lower()
+
+        # Configurações dinâmicas de busca (Card 6.3 & Card 15.4)
+        cfg = db.get_search_config() if db else {}
+        active_targets = cfg.get("target_keywords", [])
+        max_prop_limit = cfg.get("max_proposals", self.max_proposals)
+        matched_stacks = self._detect_matched_tags(text_to_check, active_targets)
+
+        # 0-4. Pré-triagem rápida (Blacklist, Spam, Exclusivo Pro, Fora de Escopo, Concorrência, Piso Orçamento)
+        early_reject = self.pre_screen(project, force_ai=force_ai)
+        if early_reject is not None:
+            return early_reject
+
+        score = 65.0  # Base inicial equilibrada
+
+        if project.is_exclusive:
+            warnings.append("🔒 Projeto exclusivo Pro/Plus (verifique elegibilidade da sua conta).")
+
+        # 3. Concorrência
+        if project.proposals_count > max_prop_limit and force_ai:
             warnings.append(f"Concorrência alta ({project.proposals_count} > {max_prop_limit}).")
             score -= 20.0
         elif project.proposals_count <= 5:
@@ -204,26 +268,9 @@ class ProjectFilter:
         # 4. Análise de Orçamento
         budget = project.budget_average
         if budget is not None:
-            if budget < min_budget_limit and not force_ai:
-                return FilterResult(
-                    accepted=False,
-                    score=20.0,
-                    reasons=[f"Orçamento médio (R$ {budget:.2f}) abaixo do piso mínimo configurado (R$ {min_budget_limit:.2f})."],
-                    matched_tags=matched_stacks,
-                )
-            elif budget >= 500.0:
+            if budget >= 500.0:
                 score += 10.0
                 reasons.append(f"Orçamento atrativo: R$ {budget:.2f}.")
-
-            # Checar desproporção de escopo vs orçamento
-            for complex_kw in self.EXPENSIVE_SCOPE_KEYWORDS:
-                if complex_kw in text_to_check and budget < 400.0 and not force_ai:
-                    return FilterResult(
-                        accepted=False,
-                        score=15.0,
-                        reasons=[f"Escopo complexo ('{complex_kw}') incompatível com orçamento irrealista de R$ {budget:.2f}."],
-                        matched_tags=matched_stacks,
-                    )
         else:
             warnings.append("Orçamento não especificado ou a combinar.")
 
@@ -246,6 +293,11 @@ class ProjectFilter:
         if client.rating is not None and client.rating < 3.5 and client.reviews_count >= 2:
             warnings.append(f"Avaliação média do cliente baixa ({client.rating:.1f}/5.0).")
             score -= 15.0
+
+        # 5.5 Bônus Sniper para cliente online / ativo recentemente (Card 15.4)
+        if self._is_client_recently_online(client.last_seen):
+            score += 10.0
+            reasons.append(f"🟢 Cliente ativo recentemente ({client.last_seen}): +10 pts de prioridade.")
 
         # 6. Clareza da Descrição
         if len(project.description.strip()) < 40:

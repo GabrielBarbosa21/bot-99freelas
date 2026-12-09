@@ -602,6 +602,8 @@ class Database:
             "auto_submit_min_score": auto_cfg["min_score"],
             "pricing_strategy": pricing_strategy,
             "followup_hours": followup_hours,
+            "skip_exclusive_projects": bool(saved.get("skip_exclusive_projects", False)),
+            "ab_style_testing": bool(saved.get("ab_style_testing", True)),
         }
 
     def save_search_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -675,26 +677,43 @@ class Database:
             except (TypeError, ValueError):
                 pass
 
+        if "skip_exclusive_projects" in new_config:
+            val = new_config["skip_exclusive_projects"]
+            current["skip_exclusive_projects"] = (
+                val.lower() in ("true", "1", "yes", "on") if isinstance(val, str) else bool(val)
+            )
+
+        if "ab_style_testing" in new_config:
+            val = new_config["ab_style_testing"]
+            current["ab_style_testing"] = (
+                val.lower() in ("true", "1", "yes", "on") if isinstance(val, str) else bool(val)
+            )
+
         self._data["search_config"] = current
         self._save()
         return current
 
     def get_freelancer_profile(self) -> Dict[str, Any]:
-        """Retorna o perfil e portfólio real do freelancer injetado nos prompts do Gemini (Card 10.2)."""
+        """Retorna o perfil e portfólio real do freelancer injetado nos prompts do Gemini (Card 10.2 & 15.2)."""
         saved = self._data.get("freelancer_profile", {})
         defaults = {
             "name": "Gabriel Barbosa",
-            "headline": "Desenvolvedor Python, Automação, APIs, Web Scraping, Bots & Inteligência Artificial",
+            "headline": "Desenvolvedor Full-Stack (Python, TypeScript, Java) | Automação, Bots, Agentes de IA & QA/UX",
             "bio": (
-                "Desenvolvedor focado em soluções rápidas, código limpo e automações que geram resultado prático. "
-                "Experiência em Python, FastAPI, bots (Telegram/WhatsApp), integração de APIs, agentes de IA (Gemini/OpenAI), "
-                "web scraping (Playwright/Selenium) e automação de processos."
+                "Desenvolvedor Full-Stack focado em soluções rápidas, código limpo, automações, agentes de IA e garantia de qualidade (QA/UX). "
+                "Experiência em Python, FastAPI, React / React Native (Expo), Java, bots (WhatsApp/Telegram), integração de APIs/webhooks, "
+                "LLMs (Google Gemini), web scraping (Playwright/Selenium) e testes automatizados (pytest/Playwright)."
             ),
-            "skills": "Python, Automação, APIs REST, FastAPI, Bots Telegram/WhatsApp, Agentes de IA (Gemini/LLMs), Web Scraping, Playwright, Docker, Integrações",
+            "skills": (
+                "Python, FastAPI, Automação, APIs REST, Bots Telegram/WhatsApp, Agentes de IA (Gemini/LLMs), "
+                "QA & UX (Testes, Relatórios de Bugs, Pytest, Playwright), React, React Native/Expo, TypeScript, Java, Docker"
+            ),
             "portfolio_cases": (
-                "- Sistema de Automação e Monitoramento 24/7 com IA Gemini, painel web em tempo real e controle bidirecional via Telegram.\n"
-                "- Integrações de webhooks, APIs externas, automação de planilhas/ERPs e web scrapers resilientes."
+                "- App Mobile Offline-First com Visão Computacional (YOLO) e backend FastAPI desenvolvido em squad ágil (125+ commits, login OTP 2FA, QA/UX em dispositivos físicos Android/iOS).\n"
+                "- Sistema de Automação e Atendimento 24/7 com IA Gemini, painel web, webhooks WhatsApp, controle bidirecional via Telegram e 27 módulos de testes automatizados (pytest).\n"
+                "- Aplicações web (InovaMed em React e ferramenta OSINT em Python/JS), integrações de APIs/webhooks e relatórios estruturados de QA/UX com causa raiz."
             ),
+            "portfolio_url": "https://gabriel-repositorio-iota.vercel.app",
             "github_url": "https://github.com/GabrielBarbosa21",
             "differentials": "Comunicação clara e rápida, entrega testada em etapas, código organizado e 7 dias de suporte pós-entrega.",
             "tone_of_voice": "Consultivo, direto, humano e confiante (sem clichês de robô).",
@@ -704,7 +723,7 @@ class Database:
     def save_freelancer_profile(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Persiste o perfil e portfólio pessoal do freelancer."""
         current = self.get_freelancer_profile()
-        for key in ("name", "headline", "bio", "skills", "portfolio_cases", "github_url", "differentials", "tone_of_voice"):
+        for key in ("name", "headline", "bio", "skills", "portfolio_cases", "portfolio_url", "github_url", "differentials", "tone_of_voice"):
             if key in updates and updates[key] is not None:
                 current[key] = str(updates[key]).strip()
         self._data["freelancer_profile"] = current

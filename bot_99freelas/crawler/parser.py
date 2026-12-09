@@ -356,6 +356,8 @@ class FreelasParser:
                 client_updates["projects_awarded"] = details["client_projects_awarded"]
             if details.get("client_rating") is not None:
                 client_updates["rating"] = details["client_rating"]
+            if details.get("client_last_seen"):
+                client_updates["last_seen"] = details["client_last_seen"]
             if client_updates:
                 updates["client"] = project.client.model_copy(update=client_updates)
 
@@ -413,6 +415,7 @@ class FreelasParser:
                 projects_published=int(details.get("client_projects_published") or 0),
                 projects_awarded=int(details.get("client_projects_awarded") or 0),
                 rating=details.get("client_rating"),
+                last_seen=details.get("client_last_seen"),
             ),
         )
         return proj, details

@@ -327,18 +327,40 @@ class FreelasMonitor:
             "message": f"Busca '{clean_q}': {len(stored_clean)} projetos ({new_count} novos, {approved_count} aprovados).",
         }
 
-    async def process_project(self, project: Project, force_reprocess: bool = False) -> str:
-        """Executa a triagem completa, precificação e envio/notificação. Retorna status ('approved'|'rejected'|'skipped')."""
+    async def evaluate_and_record_project(
+        self,
+        project: Project,
+        force_reprocess: bool = False,
+    ) -> Tuple[str, Project, Optional[FilterResult]]:
+        """Executa pré-triagem gratuita, enriquecimento pré-Gemini (Card 15.1), avaliação completa e persistência."""
         if not force_reprocess and db.is_project_seen(project.id):
-            return "skipped"
+            return "skipped", project, None
 
         self.log(f"🔎 Novo Projeto Detectado: '{project.title}' (ID: {project.id})")
         self.log(f"   👥 Concorrência: {project.proposals_count} propostas | 👤 Cliente: {project.client.name} (⭐ {project.client.rating or 'Novo'})")
 
-        # 1. Filtro Sniper (+ Gemini se aplicável)
-        eval_result: FilterResult = self.project_filter.evaluate(project)
-        if eval_result.ai_error:
-            self.log(f"   ⚠️ Aviso Gemini IA: {eval_result.ai_error}", level="warning")
+        extra_details: Dict[str, Any] = {}
+        enriched_ok = False
+
+        # 0. Pré-triagem gratuita ANTES de baixar página de detalhes ou consultar Gemini (Card 15.1)
+        early_reject = self.project_filter.pre_screen(project)
+        if early_reject is not None:
+            eval_result = early_reject
+        else:
+            # 0.5 Enriquecimento da página completa ANTES da avaliação Gemini (briefing + skills + cliente reais)
+            try:
+                cookie_hdr = session_manager.get_cookie_header() or ""
+                enriched_proj, extra_details = FreelasParser.fetch_and_enrich_project(project, cookie_header=cookie_hdr)
+                if extra_details:
+                    project = enriched_proj
+                    enriched_ok = True
+            except Exception:
+                extra_details = {}
+
+            # 1. Filtro Sniper completo (+ Gemini com descrição e metadados completos)
+            eval_result = self.project_filter.evaluate(project)
+            if eval_result.ai_error:
+                self.log(f"   ⚠️ Aviso Gemini IA: {eval_result.ai_error}", level="warning")
 
         # 2. Persistência rica do status de triagem
         status = "approved" if eval_result.accepted else "rejected"
@@ -359,18 +381,26 @@ class FreelasMonitor:
             matched_tags=eval_result.matched_tags,
             warnings=eval_result.warnings,
             ai_analysis=eval_result.ai_analysis,
+            skills_required=project.skills_required,
+            subcategory=extra_details.get("subcategory", ""),
+            experience_level=extra_details.get("experience_level", ""),
+            client_last_seen=extra_details.get("client_last_seen", "") or (project.client.last_seen or ""),
+            enriched=enriched_ok,
             published_at=project.published_at.isoformat() if project.published_at else None,
             is_exclusive=project.is_exclusive,
         )
 
         if not eval_result.accepted:
             self.log(f"   ❌ Descartado (Score: {eval_result.score:.1f}/100): {reasons_text}")
-            return "rejected"
+            return "rejected", project, eval_result
 
         self.log(f"   ✅ APROVADO! Score Sniper: {eval_result.score:.1f}/100")
         for r in eval_result.reasons:
             self.log(f"      • {r}")
+        return "approved", project, eval_result
 
+    async def prepare_and_dispatch_proposal(self, project: Project, eval_result: FilterResult) -> str:
+        """Gera proposta com precificação IA + estilo A/B e despacha (Auto-Envio ou Fila Humana)."""
         # 3. Proteção contra duplicidade + Validação de Conexões Diárias
         if db.has_sent_proposal_for_project(project.id):
             self.log("   ℹ️ Já existe proposta enviada para este projeto. Ignorando duplicidade.")
@@ -384,40 +414,22 @@ class FreelasMonitor:
             self.log("   ⚠️ Limite diário de conexões atingido! Guardado no banco para amanhã.")
             return "approved"
 
-        # 3.5 Enriquecimento real da página de detalhes antes de gerar proposta com Gemini (Card 10.2)
-        try:
-            cookie_hdr = session_manager.get_cookie_header() or ""
-            project, extra_details = FreelasParser.fetch_and_enrich_project(project, cookie_header=cookie_hdr)
-            if extra_details:
-                db.record_project(
-                    project_id=project.id,
-                    url=project.url,
-                    title=project.title,
-                    budget_min=project.budget_min,
-                    budget_max=project.budget_max,
-                    proposals_count=project.proposals_count,
-                    client_name=project.client.name,
-                    score=eval_result.score,
-                    status=status,
-                    reasons=reasons_text,
-                    description=project.description,
-                    category=project.category,
-                    matched_tags=eval_result.matched_tags,
-                    warnings=eval_result.warnings,
-                    ai_analysis=eval_result.ai_analysis,
-                    skills_required=project.skills_required,
-                    subcategory=extra_details.get("subcategory", ""),
-                    experience_level=extra_details.get("experience_level", ""),
-                    client_last_seen=extra_details.get("client_last_seen", ""),
-                    enriched=True,
-                )
-        except Exception:
-            pass
-
-        # 4. Precificação Inteligente (IA + Estratégia) e Geração de Proposta Humanizada
+        # 4. Precificação Inteligente (IA + Estratégia) e Estilo A/B (Card 15.6)
         pricing = self.pricing_calc.calculate(project, ai_analysis=eval_result.ai_analysis)
         tech_angle = (eval_result.ai_analysis or {}).get("technical_angle", "")
-        proposal = self.proposal_gen.generate(project, pricing=pricing, technical_angle=tech_angle)
+        chosen_style = "equilibrada"
+        try:
+            from bot_99freelas.dashboard.analytics import analytics_service
+            chosen_style = analytics_service.recommend_proposal_style()
+        except Exception:
+            chosen_style = "equilibrada"
+
+        proposal = self.proposal_gen.generate(
+            project,
+            pricing=pricing,
+            style=chosen_style,
+            technical_angle=tech_angle,
+        )
 
         prop_id = db.record_proposal(
             project_id=project.id,
@@ -425,12 +437,15 @@ class FreelasMonitor:
             delivery_days=proposal.delivery_days,
             proposal_text=proposal.text,
             status="pending_approval",
-            style="equilibrada",
+            style=chosen_style,
             pricing_strategy=pricing.strategy,
             pricing_rationale=pricing.pricing_rationale,
         )
 
-        self.log(f"   💰 Preço Estratégico: R$ {proposal.price:.2f} (Prazo: {proposal.delivery_days} dias)")
+        self.log(
+            f"   💰 Preço Estratégico: R$ {proposal.price:.2f} "
+            f"(Prazo: {proposal.delivery_days} dias | Estilo: {chosen_style})"
+        )
 
         # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo, Score >= mínimo E Trava de Qualidade IA OK (Card 13.1)
         from bot_99freelas.proposals.generator import is_proposal_text_complete
@@ -495,8 +510,18 @@ class FreelasMonitor:
 
         return "approved"
 
+    async def process_project(self, project: Project, force_reprocess: bool = False) -> str:
+        """Executa a triagem completa, precificação e envio/notificação. Retorna status ('approved'|'rejected'|'skipped')."""
+        outcome, enriched_project, eval_result = await self.evaluate_and_record_project(
+            project,
+            force_reprocess=force_reprocess,
+        )
+        if outcome != "approved" or eval_result is None:
+            return outcome
+        return await self.prepare_and_dispatch_proposal(enriched_project, eval_result)
+
     async def run_single_scan(self, cycle_label: str = "Manual") -> Dict[str, Any]:
-        """Executa uma varredura completa sob demanda ou em ciclo e retorna resumo estruturado."""
+        """Executa uma varredura completa priorizando projetos de maior score antes de consumir cota (Card 15.5)."""
         self.log(f"📡 [{cycle_label}] Varrendo oportunidades no 99Freelas...")
         projects = await self.fetch_latest_projects()
         self.log(f"📋 {len(projects)} projetos únicos encontrados nesta varredura.")
@@ -505,19 +530,44 @@ class FreelasMonitor:
         approved_count = 0
         rejected_count = 0
         refreshed_count = 0
+        approved_candidates: List[Tuple[Project, FilterResult]] = []
+
+        # Fase A: Avalia e persiste todos os projetos novos antes de alocar conexões
         for project in projects:
             if self.stop_requested:
                 break
             if not db.is_project_seen(project.id):
                 new_count += 1
-                outcome = await self.process_project(project)
-                if outcome == "approved":
+                outcome, enriched_proj, eval_result = await self.evaluate_and_record_project(project)
+                if outcome == "approved" and eval_result is not None:
                     approved_count += 1
+                    approved_candidates.append((enriched_proj, eval_result))
                 elif outcome == "rejected":
                     rejected_count += 1
             else:
                 if self._refresh_seen_project(project):
                     refreshed_count += 1
+
+        # Fase B: Ordena aprovados por maior score (e menor concorrência) antes de gerar/despachar propostas (Card 15.5)
+        if len(approved_candidates) > 1:
+            approved_candidates.sort(
+                key=lambda item: (
+                    float(item[1].score),
+                    1 if self.project_filter._is_client_recently_online(item[0].client.last_seen) else 0,
+                    -int(item[0].proposals_count or 0),
+                ),
+                reverse=True,
+            )
+            top_score = approved_candidates[0][1].score
+            self.log(
+                f"🏆 Priorizando {len(approved_candidates)} projeto(s) aprovado(s) por score "
+                f"(topo: {top_score:.1f}/100) antes de alocar cota diária."
+            )
+
+        for enriched_proj, eval_result in approved_candidates:
+            if self.stop_requested:
+                break
+            await self.prepare_and_dispatch_proposal(enriched_proj, eval_result)
 
         if new_count == 0:
             if refreshed_count > 0:

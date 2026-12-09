@@ -259,6 +259,58 @@ class ConversionAnalyticsService:
             "generated_at": datetime.now().strftime("%d/%m %H:%M"),
         }
 
+    def recommend_proposal_style(
+        self,
+        min_samples_per_style: int = 3,
+        default_style: str = "equilibrada",
+    ) -> str:
+        """Escolhe o melhor estilo de proposta via Analytics real ou rotação A/B controlada (Card 15.6)."""
+        valid_styles = ("equilibrada", "direta", "perguntas", "tecnica")
+        explore_pool = ("equilibrada", "direta", "perguntas")
+
+        try:
+            cfg = db.get_search_config() if db else {}
+            if not bool(cfg.get("ab_style_testing", True)):
+                return default_style
+        except Exception:
+            pass
+
+        report = self.build_report()
+        by_style = report.get("breakdowns", {}).get("by_style", [])
+        counts_by_style: Dict[str, int] = {s: 0 for s in explore_pool}
+        qualified: List[Dict[str, Any]] = []
+
+        for row in by_style:
+            key = str(row.get("label") or "").strip().lower()
+            if key not in valid_styles:
+                continue
+            sent_n = int(row.get("sent") or 0)
+            if key in counts_by_style:
+                counts_by_style[key] = sent_n
+            if sent_n >= min_samples_per_style:
+                qualified.append({
+                    "style": key,
+                    "sent": sent_n,
+                    "reply_rate": float(row.get("reply_rate") or 0.0),
+                    "win_rate": float(row.get("win_rate") or 0.0),
+                })
+
+        # Se já temos amostra relevante em pelo menos 2 estilos e algum gerou retorno, prioriza o vencedor
+        if len(qualified) >= 2:
+            qualified.sort(key=lambda r: (r["win_rate"], r["reply_rate"], r["sent"]), reverse=True)
+            if qualified[0]["reply_rate"] > 0 or qualified[0]["win_rate"] > 0:
+                return qualified[0]["style"]
+
+        # Fase de exploração A/B: escolhe o estilo menos testado (considerando também pendentes)
+        for p in db._data.get("proposals", []):
+            if p.get("status") == "pending_approval":
+                st = str(p.get("style") or "").strip().lower()
+                if st in counts_by_style:
+                    counts_by_style[st] += 1
+
+        least_used = min(explore_pool, key=lambda s: counts_by_style.get(s, 0))
+        return least_used
+
     def generate_diagnosis(self) -> Dict[str, Any]:
         """Gera diagnóstico estratégico com Gemini AI (com fallback analítico garantido)."""
         report = self.build_report()
