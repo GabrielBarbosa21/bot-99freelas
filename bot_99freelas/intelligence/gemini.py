@@ -408,7 +408,7 @@ class GeminiService:
         style_guides = {
             "direta": (
                 "Estilo SUPER DIRETO (alta taxa de resposta no celular): 4 a 6 linhas curtas (~400 a 550 caracteres). "
-                "Mostre que entendeu o ponto exato, informe valor + prazo e feche com oferta rápida de risco zero + 1 pergunta de 10 segundos."
+                "Mostre que entendeu o ponto exato, informe prazo exato + suporte e feche com oferta rápida de risco zero + 1 pergunta de 10 segundos."
             ),
             "tecnica": (
                 "Estilo TÉCNICO E CONVERSACIONAL: 6 a 9 linhas (~550 a 750 caracteres), explicando de forma simples e prática como você resolveria o ponto técnico principal "
@@ -434,10 +434,13 @@ class GeminiService:
             f"### SEU PERFIL E PORTFÓLIO REAL:\n{profile_block}\n\n"
             f"{chosen_guide}\n\n"
             "Regras obrigatórias de alta resposta:\n"
-            "1. Abertura natural e direta: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e cite 1 detalhe específico do anúncio logo na 1ª frase.\n"
+            "1. Abertura natural e cirúrgica: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e cite 1 detalhe técnico/operacional específico do anúncio logo na 1ª frase, provando que você leu de verdade.\n"
             "2. PROIBIDO clichês de IA/robô: NUNCA escreva 'Li atentamente sua descrição', 'Fiquei muito interessado', 'É com grande satisfação', 'solução robusta e escalável', 'excelência', 'alinhamento inicial', 'homologação', 'fico à inteira disposição', 'conte comigo para transformar'.\n"
-            "3. Solução + prova real em 2 frases: explique de forma prática como você resolve. Quando o projeto envolver Web/React/Frontend/IA/Automação, inclua naturalmente 1 link real do seu portfólio acima (ex.: https://gabriel-repositorio-iota.vercel.app ou https://inova-med-7vfo.vercel.app) como prova rápida.\n"
-            "4. Valor + prazo em 1 frase natural: ex. 'Consigo entregar em X dias úteis por R$ Y, já com 7 dias de suporte pra ajustes do combinado (extras futuros combinamos à parte).'\n"
+            "3. Solução + prova real em 2 frases: explique de forma prática como você resolve o principal risco do projeto. Quando o projeto envolver Web/React/Frontend/IA/Automação/QA, inclua naturalmente 1 link real do seu portfólio acima (ex.: https://gabriel-repositorio-iota.vercel.app) como prova rápida.\n"
+            f"4. CONSISTÊNCIA ABSOLUTA DE PREÇO E PRAZO (CRÍTICO):\n"
+            f"   - NÃO escreva valores em R$ no corpo do texto! O 99Freelas já exibe o valor final com a taxa da plataforma no cabeçalho da proposta; repetir o valor líquido no texto cria divergência visual e quebra a confiança do cliente.\n"
+            f"   - Se citar o prazo de entrega, use EXATAMENTE '{delivery_days} dia(s) úteis' (igual ao campo do formulário). NUNCA invente ou chute outro número de dias para entrega.\n"
+            "   - Mencione naturalmente 7 dias de suporte pós-entrega para ajustes do combinado (extras futuros combinamos à parte).\n"
             "5. FECHAMENTO DE BAIXO ATRITO (OBRIGATÓRIO): ofereça um próximo passo sem risco (ex.: 'Posso te mandar um esboço rápido do fluxo/estrutura ainda hoje pra você validar antes de fecharmos') e termine com 1 pergunta super fácil de responder em 10 segundos no chat.\n"
             "6. SEJA ENXUTO: máximo 7 linhas curtas (~650 caracteres). Nunca deixe frases incompletas. NÃO use placeholders ([Seu Nome], [Link]) nem listas numeradas longas.\n"
             "7. CRÍTICO — TEXTO PURO: O 99Freelas NÃO renderiza Markdown. NUNCA use **negrito**, *itálico*, ### títulos ou ```."
@@ -451,8 +454,8 @@ class GeminiService:
             f"Descrição Completa do Projeto: {project.description or project.title}",
             f"Orçamento do Anúncio: R$ {project.budget_min or 0:.2f} a R$ {project.budget_max or 0:.2f}",
             f"Concorrência atual: {project.proposals_count} propostas",
-            f"Valor da nossa proposta: R$ {price:.2f}",
-            f"Prazo estimado: {delivery_days} dia(s) úteis",
+            f"Prazo oficial do formulário (USE EXATAMENTE ESTE PRAZO SE CITAR ENTREGA): {delivery_days} dia(s) úteis",
+            "Lembrete: NÃO escreva valor em R$ no texto (o 99Freelas já mostra o valor final no topo da proposta).",
         ]
         if technical_angle:
             prompt_parts.append(f"Ângulo técnico sugerido: {technical_angle}")

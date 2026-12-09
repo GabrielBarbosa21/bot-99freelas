@@ -48,6 +48,36 @@ def is_proposal_text_complete(text: str, min_chars: int = 120) -> bool:
     return False
 
 
+def check_proposal_consistency(text: str, delivery_days: int) -> tuple[bool, str]:
+    """Verifica se o texto da proposta contradiz o prazo oficial do formulário ou repete valor em R$."""
+    clean = (text or "").strip()
+    if not clean:
+        return False, "texto vazio"
+
+    # 1. Detecta divergência no prazo de entrega (ignorando menções a suporte/garantia de 7 dias)
+    delivery_pattern = re.compile(
+        r"(?:entreg(?:a|o|ar)|conclu(?:o|ir)|finaliz(?:o|ar)|pronto|prazo(?:\s+de)?)"
+        r"[^.\n]{0,35}?\b(?:em\s+at[ée]\s+|em\s+|de\s+)(\d{1,3})\s*dia(?:s)?(?:\s+[úu]tei(?:s)?)?",
+        re.IGNORECASE,
+    )
+    for m in delivery_pattern.finditer(clean):
+        snippet = m.group(0).lower()
+        if "suporte" in snippet or "garantia" in snippet:
+            continue
+        mentioned_days = int(m.group(1))
+        if mentioned_days != int(delivery_days):
+            return (
+                False,
+                f"prazo divergente no texto ({mentioned_days} dias) vs formulário ({delivery_days} dias)",
+            )
+
+    # 2. Detecta menção explícita a valor em R$ no corpo (que diverge da taxa do 99Freelas no cabeçalho)
+    if re.search(r"R\$\s*\d", clean, re.IGNORECASE):
+        return False, "texto menciona valor em R$ (diverge do valor bruto exibido no cabeçalho do 99Freelas)"
+
+    return True, ""
+
+
 class GeneratedProposal(BaseModel):
     """Proposta gerada pronta para revisão e envio."""
     text: str = Field(description="Texto completo formatado da proposta")
@@ -102,17 +132,23 @@ class ProposalGenerator:
             try:
                 from bot_99freelas.intelligence.gemini import gemini_service
                 if gemini_service.is_configured():
-                    ai_text = gemini_service.generate_proposal(
-                        project=project,
-                        price=estimate.suggested_price,
-                        delivery_days=estimate.delivery_days,
-                        style=style,
-                        technical_angle=technical_angle,
-                        custom_instruction=custom_instruction,
-                    )
-                    if ai_text and len(ai_text.strip()) >= 60:
+                    effective_instruction = custom_instruction
+                    for attempt in range(2):
+                        ai_text = gemini_service.generate_proposal(
+                            project=project,
+                            price=estimate.suggested_price,
+                            delivery_days=estimate.delivery_days,
+                            style=style,
+                            technical_angle=technical_angle,
+                            custom_instruction=effective_instruction,
+                        )
+                        if not ai_text or len(ai_text.strip()) < 60:
+                            break
                         cleaned_ai = strip_markdown_for_99freelas(ai_text)
-                        if is_proposal_text_complete(cleaned_ai, min_chars=60):
+                        if not is_proposal_text_complete(cleaned_ai, min_chars=60):
+                            break
+                        consistent, issue = check_proposal_consistency(cleaned_ai, estimate.delivery_days)
+                        if consistent or attempt == 1:
                             return GeneratedProposal(
                                 text=cleaned_ai,
                                 price=estimate.suggested_price,
@@ -122,6 +158,17 @@ class ProposalGenerator:
                                 context=ctx,
                                 used_gemini=True,
                             )
+                        # Tenta 1 correção rápida instruindo explicitamente a remover divergência
+                        correction = (
+                            f"CORREÇÃO OBRIGATÓRIA ({issue}): "
+                            f"NÃO escreva nenhum valor em R$ no texto e, se citar prazo de entrega, "
+                            f"use EXATAMENTE {estimate.delivery_days} dia(s) úteis."
+                        )
+                        effective_instruction = (
+                            f"{custom_instruction}\n{correction}".strip()
+                            if custom_instruction
+                            else correction
+                        )
             except Exception:
                 pass
 
