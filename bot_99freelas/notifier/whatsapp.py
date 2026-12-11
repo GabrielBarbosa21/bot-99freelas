@@ -40,12 +40,47 @@ class WhatsAppNotifier:
     def save_config(self, config_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Salva configurações do WhatsApp no banco de dados local."""
         current = self._load_config()
-        current.update({k: v for k, v in config_dict.items() if v is not None})
+        for k, v in config_dict.items():
+            if v is None:
+                continue
+            if k == "api_key" and isinstance(v, str) and v.strip().startswith("•••"):
+                continue
+            current[k] = v
         if hasattr(db, "_data"):
             db._data["whatsapp_config"] = current
             db._save()
         self._load_config()
         return current
+
+    def get_public_config(self) -> Dict[str, Any]:
+        """Retorna configuração segura para o painel (mascarando a api_key)."""
+        cfg = self._load_config()
+        key = str(cfg.get("api_key") or "").strip()
+        masked = f"•••{key[-6:]}" if len(key) > 8 else ("•••" if key else "")
+        return {
+            "enabled": bool(cfg.get("enabled")),
+            "api_url": cfg.get("api_url", ""),
+            "has_api_key": bool(key),
+            "api_key_masked": masked,
+            "instance": cfg.get("instance", ""),
+            "phone": cfg.get("phone", ""),
+        }
+
+    def is_authorized_sender(self, from_number: Optional[str]) -> bool:
+        """Valida se o remetente do webhook corresponde ao número autorizado configurado (Card 16.1)."""
+        self._load_config()
+        expected = self._sanitize_phone(self.phone or "")
+        if not expected:
+            return True
+        incoming = self._sanitize_phone((from_number or "").split("@")[0])
+        if not incoming:
+            return False
+        if incoming == expected:
+            return True
+        # Tolera ausência/presença do DDI 55 e 9º dígito brasileiro nos últimos 8-11 dígitos
+        if len(expected) >= 10 and len(incoming) >= 10 and incoming[-10:] == expected[-10:]:
+            return True
+        return False
 
     def is_configured(self) -> bool:
         """Verifica se o WhatsApp possui credenciais mínimas para envio."""

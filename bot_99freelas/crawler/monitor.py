@@ -347,10 +347,12 @@ class FreelasMonitor:
         if early_reject is not None:
             eval_result = early_reject
         else:
-            # 0.5 Enriquecimento da página completa ANTES da avaliação Gemini (briefing + skills + cliente reais)
+            # 0.5 Enriquecimento da página completa ANTES da avaliação Gemini (não bloqueia event loop - Card 16.5)
             try:
                 cookie_hdr = session_manager.get_cookie_header() or ""
-                enriched_proj, extra_details = FreelasParser.fetch_and_enrich_project(project, cookie_header=cookie_hdr)
+                enriched_proj, extra_details = await asyncio.to_thread(
+                    FreelasParser.fetch_and_enrich_project, project, cookie_hdr
+                )
                 if extra_details:
                     project = enriched_proj
                     enriched_ok = True
@@ -358,7 +360,7 @@ class FreelasMonitor:
                 extra_details = {}
 
             # 1. Filtro Sniper completo (+ Gemini com descrição e metadados completos)
-            eval_result = self.project_filter.evaluate(project)
+            eval_result = await asyncio.to_thread(self.project_filter.evaluate, project)
             if eval_result.ai_error:
                 self.log(f"   ⚠️ Aviso Gemini IA: {eval_result.ai_error}", level="warning")
 
@@ -410,9 +412,11 @@ class FreelasMonitor:
             self.log("   ℹ️ Já existe proposta pendente na fila para este projeto. Ignorando duplicidade.")
             return "approved"
 
-        if not db.can_send_proposal_today():
-            self.log("   ⚠️ Limite diário de conexões atingido! Guardado no banco para amanhã.")
-            return "approved"
+        quota_available = db.can_send_proposal_today()
+        if not quota_available:
+            self.log(
+                "   ⚠️ Limite diário de conexões atingido! Gerando rascunho na Fila de Aprovação para enviar amanhã (auto-envio pausado hoje)."
+            )
 
         # 4. Precificação Inteligente (IA + Estratégia) e Estilo A/B (Card 15.6)
         pricing = self.pricing_calc.calculate(project, ai_analysis=eval_result.ai_analysis)
@@ -424,11 +428,14 @@ class FreelasMonitor:
         except Exception:
             chosen_style = "equilibrada"
 
-        proposal = self.proposal_gen.generate(
+        proposal = await asyncio.to_thread(
+            self.proposal_gen.generate,
             project,
-            pricing=pricing,
-            style=chosen_style,
-            technical_angle=tech_angle,
+            pricing,
+            None,
+            None,
+            chosen_style,
+            tech_angle,
         )
 
         prop_id = db.record_proposal(
@@ -447,7 +454,7 @@ class FreelasMonitor:
             f"(Prazo: {proposal.delivery_days} dias | Estilo: {chosen_style})"
         )
 
-        # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo, Score >= mínimo E Trava de Qualidade IA OK (Card 13.1)
+        # 5. Despacho 100% Autônomo se Auto-Envio estiver ativo, cota disponível, Score >= mínimo E Trava de Qualidade IA OK (Card 13.1 & 16.5)
         from bot_99freelas.proposals.generator import is_proposal_text_complete
         auto_cfg = db.get_auto_submit_config()
         auto_enabled = bool(auto_cfg["enabled"])
@@ -457,7 +464,12 @@ class FreelasMonitor:
             and bool(eval_result.ai_analysis)
             and is_proposal_text_complete(proposal.text, min_chars=120)
         )
-        if auto_enabled and eval_result.score >= auto_min_score and not auto_quality_ok:
+        if auto_enabled and eval_result.score >= auto_min_score and not quota_available:
+            self.log(
+                f"   ⏸️ [COTA DIÁRIA] Proposta #{prop_id} mantida na fila de aprovação até a virada de cota.",
+                level="warning",
+            )
+        elif auto_enabled and eval_result.score >= auto_min_score and not auto_quality_ok:
             self.log(
                 f"   🛡️ [TRAVA DE QUALIDADE] Auto-envio bloqueado para proposta #{prop_id} "
                 f"(used_gemini={proposal.used_gemini}, texto_completo={is_proposal_text_complete(proposal.text, min_chars=120)}) "
@@ -469,7 +481,9 @@ class FreelasMonitor:
                 f"   ⚡ [AUTO-ENVIO ≥ {auto_min_score:.0f}%] Score {eval_result.score:.1f}/100 — "
                 f"Enviando proposta #{prop_id} diretamente no 99Freelas..."
             )
-            ok_auto, auto_msg = db.approve_proposal(prop_id, dispatch=True, auto_submitted=True)
+            ok_auto, auto_msg = await asyncio.to_thread(
+                db.approve_proposal, prop_id, None, None, True, True
+            )
             if ok_auto:
                 self.log(f"   🚀 SUCESSO! {auto_msg}")
                 try:
@@ -520,8 +534,8 @@ class FreelasMonitor:
             return outcome
         return await self.prepare_and_dispatch_proposal(enriched_project, eval_result)
 
-    async def run_single_scan(self, cycle_label: str = "Manual") -> Dict[str, Any]:
-        """Executa uma varredura completa priorizando projetos de maior score antes de consumir cota (Card 15.5)."""
+    async def run_single_scan(self, cycle_label: str = "Manual", from_loop: bool = False) -> Dict[str, Any]:
+        """Executa uma varredura completa priorizando projetos de maior score antes de consumir cota (Card 15.5 & 16.5)."""
         self.log(f"📡 [{cycle_label}] Varrendo oportunidades no 99Freelas...")
         projects = await self.fetch_latest_projects()
         self.log(f"📋 {len(projects)} projetos únicos encontrados nesta varredura.")
@@ -590,7 +604,7 @@ class FreelasMonitor:
 
         try:
             from bot_99freelas.crawler.controller import monitor_controller
-            monitor_controller.record_scan_event(summary=summary)
+            monitor_controller.record_scan_event(summary=summary, from_loop=from_loop)
         except Exception:
             pass
 
@@ -638,22 +652,45 @@ class FreelasMonitor:
                         now_alert = time.time()
                         if now_alert - self._last_session_alert_ts >= 1800:
                             self._last_session_alert_ts = now_alert
-                            alert_msg = (
+                            from bot_99freelas.notifier.telegram import _esc
+                            tg_alert_html = (
+                                "⚠️ <b>ALERTA DE SESSÃO — BOT 99FREELAS</b>\n\n"
+                                f"{_esc(health['message'])}\n\n"
+                                "👉 Acesse o Painel Web para renovar os cookies do 99Freelas."
+                            )
+                            wa_alert_md = (
                                 "⚠️ *ALERTA DE SESSÃO — BOT 99FREELAS*\n\n"
                                 f"{health['message']}\n\n"
                                 "👉 Acesse o Painel Web para renovar os cookies do 99Freelas."
                             )
                             try:
-                                await telegram_notifier.send_message(alert_msg)
+                                await telegram_notifier.send_message(tg_alert_html)
                             except Exception:
                                 pass
                             try:
                                 from bot_99freelas.notifier.whatsapp import whatsapp_service
-                                whatsapp_service.send_message(alert_msg)
+                                whatsapp_service.send_message(wa_alert_md)
                             except Exception:
                                 pass
 
-                scan_summary = await self.run_single_scan(cycle_label=f"Ciclo #{cycle}")
+                try:
+                    from bot_99freelas.crawler.controller import monitor_controller
+                    scan_lock = monitor_controller._scan_lock
+                except Exception:
+                    scan_lock = None
+
+                if scan_lock is not None:
+                    acquired = await asyncio.to_thread(scan_lock.acquire, True, 30)
+                    if acquired:
+                        try:
+                            scan_summary = await self.run_single_scan(cycle_label=f"Ciclo #{cycle}", from_loop=True)
+                        finally:
+                            scan_lock.release()
+                    else:
+                        self.log("⏳ Varredura manual já em andamento; aguardando próximo ciclo.", level="info")
+                        scan_summary = {}
+                else:
+                    scan_summary = await self.run_single_scan(cycle_label=f"Ciclo #{cycle}", from_loop=True)
 
                 # Acompanhamento periódico de status das propostas enviadas em /my-proposals (Card 10.4)
                 if cycle % 5 == 1 and not scan_summary.get("waf_blocked"):

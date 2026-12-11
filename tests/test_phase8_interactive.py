@@ -138,8 +138,8 @@ class TestPhase8CrawlerAndMetrics(unittest.TestCase):
         )
         fake_ai_proposal = (
             "Olá, Lucas! Vi que você precisa integrar seu ERP com planilhas em Python. "
-            "Posso estruturar essa automação com logs e tratamento de falhas por R$ 480,00 em 2 dias úteis, "
-            "com garantia de 7 dias. Vamos conversar pelo chat do 99Freelas?"
+            "Posso estruturar essa automação com logs e tratamento de falhas em 2 dias úteis, "
+            "com garantia de 7 dias de suporte pós-entrega. Vamos conversar pelo chat do 99Freelas?"
         )
         with patch.object(gemini_service, "is_configured", return_value=True), \
              patch.object(gemini_service, "generate_proposal", return_value=fake_ai_proposal):
@@ -246,11 +246,11 @@ class TestPhase8InteractiveEndpoints(unittest.TestCase):
         }
         fake_prop_text = (
             "Olá, Mariana! Posso desenvolver seu scraper em Python com Playwright e exportação diária "
-            "para planilha por R$ 440,00 em 2 dias úteis, com garantia de 7 dias. Vamos conversar no chat?"
+            "para planilha em 2 dias úteis, com garantia de 7 dias de suporte pós-entrega. Vamos conversar no chat?"
         )
         fake_regen_text = (
             "Olá, Mariana! Direto ao ponto: crio o script Python + Playwright com exportação automática "
-            "por R$ 440,00 em 2 dias úteis e suporte de 7 dias. Podemos alinhar pelo chat do 99Freelas?"
+            "em 2 dias úteis e suporte de 7 dias pós-entrega. Podemos alinhar pelo chat do 99Freelas?"
         )
         with patch.object(gemini_service, "is_configured", return_value=True), \
              patch.object(gemini_service, "evaluate_project", return_value=fake_eval), \

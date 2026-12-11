@@ -1,6 +1,7 @@
 """Servidor Web do Painel de Controle Unificado com Monitor 24h, Terminal ao Vivo e Login Integrado (Fase 5+ e Fase 6)."""
 
 import os
+import hmac
 import json
 import signal
 import logging
@@ -8,7 +9,7 @@ import webbrowser
 import threading
 from typing import Optional
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 from bot_99freelas.config import settings
 
@@ -28,6 +29,8 @@ from bot_99freelas.dashboard.auth import (
     check_rate_limit,
     record_failed_login,
     clear_failed_login,
+    extract_client_ip,
+    is_https_request,
 )
 from bot_99freelas.dashboard.templates import DASHBOARD_HTML_TEMPLATE
 
@@ -168,7 +171,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/whatsapp/config":
             from bot_99freelas.notifier.whatsapp import whatsapp_service
-            self._send_json(whatsapp_service._load_config())
+            self._send_json(whatsapp_service.get_public_config())
 
         elif path == "/api/telegram/config":
             from bot_99freelas.notifier.telegram import telegram_notifier
@@ -224,9 +227,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             data = {}
 
-        # Endpoints de autenticação pública do painel (Card 6.1)
+        # Endpoints de autenticação pública do painel (Card 6.1 & Card 16.1)
         if parsed.path == "/api/auth/web-login":
-            client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            raw_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            client_ip = extract_client_ip(self.headers, fallback_ip=raw_ip)
             allowed, wait_sec = check_rate_limit(client_ip)
             if not allowed:
                 self._send_json({
@@ -241,7 +245,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if validate_credentials(username, password):
                 clear_failed_login(client_ip)
                 token = generate_session_token(username)
-                cookie_val = f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}"
+                secure_attr = "; Secure" if is_https_request(self.headers) else ""
+                cookie_val = f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax{secure_attr}; Max-Age={SESSION_TTL_SECONDS}"
                 self._send_json({"success": True, "message": "Login realizado com sucesso!"}, headers={"Set-Cookie": cookie_val})
                 return
             else:
@@ -254,9 +259,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True}, headers={"Set-Cookie": cookie_val})
             return
 
-        # Webhook público do WhatsApp (Evolution API / Z-API / Payload Flat) - Card 6.4 & 6.5
+        # Webhook público do WhatsApp (Evolution API / Z-API / Payload Flat) - Card 6.4, 6.5 & 16.1
         elif parsed.path == "/api/webhook/whatsapp":
             from bot_99freelas.notifier.whatsapp import whatsapp_service
+
+            expected_wa_secret = (os.getenv("WHATSAPP_WEBHOOK_SECRET") or settings.WHATSAPP_WEBHOOK_SECRET or "").strip()
+            if expected_wa_secret:
+                qs = parse_qs(parsed.query)
+                auth_hdr = (self.headers.get("Authorization") or "").strip()
+                bearer_secret = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+                provided_secret = (
+                    (self.headers.get("X-Webhook-Secret") or "").strip()
+                    or (self.headers.get("apikey") or "").strip()
+                    or bearer_secret
+                    or ((qs.get("secret") or [""])[0]).strip()
+                )
+                if not provided_secret or not hmac.compare_digest(provided_secret, expected_wa_secret):
+                    logger.warning("Webhook WhatsApp recusado: segredo inválido ou ausente.")
+                    self._send_json({"success": False, "error": "Webhook secret inválido."}, 403)
+                    return
 
             from_me = False
             sender = ""
@@ -286,15 +307,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "ignored": True})
                 return
 
+            if not whatsapp_service.is_authorized_sender(sender):
+                logger.warning(f"Webhook WhatsApp recusado: remetente não autorizado ({sender}).")
+                self._send_json({"success": False, "unauthorized": True, "error": "Remetente não autorizado."}, 403)
+                return
+
             reply = whatsapp_service.process_incoming_command(text, sender)
             if reply:
                 whatsapp_service.send_message(reply, recipient=sender)
             self._send_json({"success": True, "reply": reply})
             return
 
-        # Webhook público oficial do Telegram Copilot (Fase 9 - Card 9.2)
+        # Webhook público oficial do Telegram Copilot (Fase 9 - Card 9.2 & Card 16.1)
         elif parsed.path == "/api/webhook/telegram":
             from bot_99freelas.notifier.telegram import telegram_notifier
+            tg_secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not telegram_notifier.verify_webhook_secret(tg_secret):
+                logger.warning("Webhook Telegram recusado: X-Telegram-Bot-Api-Secret-Token inválido.")
+                self._send_json({"ok": False, "error": "Webhook secret inválido."}, 403)
+                return
             res = telegram_notifier.handle_webhook_update(data)
             self._send_json(res)
             return
@@ -318,7 +349,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         elif parsed.path == "/api/monitor/mode":
             dry_run = bool(data.get("dry_run", True))
-            settings.PROPOSAL_DRY_RUN = dry_run
+            db.set_proposal_dry_run(dry_run)
             mode_str = "DRY-RUN (Simulação)" if dry_run else "LIVE (Envio Real no 99Freelas)"
             monitor_controller.add_log(f"⚙️ Modo de envio alterado pelo painel para: {mode_str}")
             self._send_json({
@@ -342,29 +373,33 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
             use_ai = bool(data.get("use_ai", False))
             pf = ProjectFilter()
-            projects_map = db._data.get("projects", {})
+            projects_map = db.get_projects_snapshot()
             approved_cnt = 0
             rejected_cnt = 0
+            batch_updates = {}
 
-            for pid, pinfo in list(projects_map.items()):
+            for pid, pinfo in projects_map.items():
                 if pinfo.get("status") == "proposal_sent":
                     approved_cnt += 1
                     continue
                 proj_obj = db.build_project_from_dict(pinfo, project_id=str(pid))
-                ev = pf.evaluate(proj_obj, force_ai=use_ai)
+                ev = pf.evaluate(proj_obj, force_ai=use_ai, use_ai=use_ai)
                 new_status = "approved" if ev.accepted else "rejected"
                 if new_status == "approved":
                     approved_cnt += 1
                 else:
                     rejected_cnt += 1
-                db.update_project(str(pid), {
+                batch_updates[str(pid)] = {
                     "score": ev.score,
                     "status": new_status,
                     "reasons": "; ".join(ev.reasons),
                     "matched_tags": ev.matched_tags,
                     "warnings": ev.warnings,
                     "ai_analysis": ev.ai_analysis or pinfo.get("ai_analysis"),
-                })
+                }
+
+            if batch_updates:
+                db.update_projects_batch(batch_updates)
 
             total = len(projects_map)
             monitor_controller.add_log(
@@ -1050,7 +1085,6 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             })
 
         elif parsed.path == "/api/projects/enrich":
-            from bot_99freelas.models.project import Project, ClientProfile
             from bot_99freelas.crawler.parser import FreelasParser
             from bot_99freelas.crawler.session import session_manager
 
@@ -1060,33 +1094,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Projeto não encontrado."}, 404)
                 return
 
-            proj_obj = Project(
-                id=project_id,
-                url=pinfo.get("url") or f"https://www.99freelas.com.br/project/{project_id}",
-                title=pinfo.get("title") or "Projeto 99Freelas",
-                description=pinfo.get("description") or "",
-                category=pinfo.get("category") or "Web, Mobile e Software",
-                budget_min=pinfo.get("budget_min"),
-                budget_max=pinfo.get("budget_max"),
-                proposals_count=int(pinfo.get("proposals_count", 0)),
-                skills_required=pinfo.get("skills_required") or [],
-                client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
-            )
+            proj_obj = db.build_project_from_dict(pinfo, project_id=project_id)
             enriched_proj, details = FreelasParser.fetch_and_enrich_project(
                 proj_obj, cookie_header=session_manager.get_cookie_header() or ""
             )
-            updated = db.update_project(project_id, {
+            upd = {
                 "description": enriched_proj.description,
                 "skills_required": enriched_proj.skills_required,
                 "category": enriched_proj.category,
                 "subcategory": details.get("subcategory", ""),
                 "experience_level": details.get("experience_level", ""),
-                "client_last_seen": details.get("client_last_seen", ""),
+                "client_last_seen": details.get("client_last_seen", "") or (enriched_proj.client.last_seen or ""),
+                "client_name": enriched_proj.client.name,
                 "proposals_count": enriched_proj.proposals_count,
                 "budget_min": enriched_proj.budget_min,
                 "budget_max": enriched_proj.budget_max,
+                "is_exclusive": enriched_proj.is_exclusive,
                 "enriched": True,
-            })
+            }
+            if enriched_proj.published_at:
+                upd["published_at"] = enriched_proj.published_at.isoformat()
+            updated = db.update_project(project_id, upd)
             self._send_json({
                 "success": True,
                 "project": updated,

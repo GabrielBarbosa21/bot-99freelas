@@ -42,15 +42,17 @@ class TestDashboard(unittest.TestCase):
             {"id": 1, "project_id": "p1", "price": 300.0, "status": "accepted"},
             {"id": 2, "project_id": "p2", "price": 450.0, "status": "pending_approval"},
             {"id": 3, "project_id": "p3", "price": 250.0, "status": "sent"},
+            {"id": 4, "project_id": "p4", "price": 500.0, "status": "rejected"},
         ]
         db._save()
 
         metrics = dashboard_service.calculate_metrics()
-        self.assertEqual(metrics.proposals_sent_count, 3)
+        # Conta apenas enviadas reais (accepted + sent = 2), ignorando pending_approval e rejected
+        self.assertEqual(metrics.proposals_sent_count, 2)
         self.assertEqual(metrics.accepted_projects_count, 1)
         self.assertEqual(metrics.total_revenue_earned, 300.0)
         self.assertEqual(metrics.pipeline_value, 700.0)  # 450 + 250
-        self.assertAlmostEqual(metrics.conversion_rate_percent, 33.3, places=1)
+        self.assertAlmostEqual(metrics.conversion_rate_percent, 50.0, places=1)
 
     def test_web_dashboard_template(self):
         from bot_99freelas.dashboard.web import HTML_TEMPLATE

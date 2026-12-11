@@ -3,11 +3,14 @@
 import os
 import json
 import shutil
+import logging
 import threading
 from datetime import datetime, date
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 from bot_99freelas.config import BASE_DIR, settings
+
+logger = logging.getLogger("Database")
 
 LEGACY_STORAGE_FILE = BASE_DIR / "bot_data.json"
 STORAGE_FILE = settings.get_data_dir() / "bot_data.json"
@@ -21,7 +24,7 @@ class Database:
         self.file_path = Path(target_path)
         self._is_default = (file_path is None and db_path is None)
         self._enable_cloud_sync = self._is_default if enable_cloud_sync is None else bool(enable_cloud_sync)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._data: Dict[str, Any] = {
             "projects": {},
             "proposals": [],
@@ -30,6 +33,15 @@ class Database:
         self._migrate_legacy_if_needed(is_default=self._is_default)
         self._load()
         self._pull_from_cloud_if_needed()
+        self._restore_persisted_runtime_mode()
+
+    def _restore_persisted_runtime_mode(self) -> None:
+        """Restaura modo LIVE/DRY-RUN salvo no banco entre reinícios (Card 16.2)."""
+        if not self._is_default:
+            return
+        saved = self._data.get("search_config", {})
+        if isinstance(saved, dict) and "proposal_dry_run" in saved and saved["proposal_dry_run"] is not None:
+            settings.PROPOSAL_DRY_RUN = bool(saved["proposal_dry_run"])
 
     def _pull_from_cloud_if_needed(self) -> None:
         """Restaura estado persistido na nuvem se o banco local estiver vazio/novo (Card 10.3)."""
@@ -65,40 +77,45 @@ class Database:
             pass
 
     def _load(self) -> None:
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    self._data = json.load(f)
-            except Exception:
-                pass
+        with self._lock:
+            if self.file_path.exists():
+                try:
+                    with open(self.file_path, "r", encoding="utf-8") as f:
+                        self._data = json.load(f)
+                except Exception as e:
+                    logger.warning(f"Falha ao carregar banco em {self.file_path}: {e}")
 
     def _save(self, sync_cloud: bool = True) -> None:
-        """Salva o banco de forma atômica (.tmp + os.replace) e agenda sync em nuvem se ativo."""
+        """Salva o banco de forma atômica (.tmp + os.replace) e agenda sync em nuvem com snapshot seguro."""
+        serialized = ""
         with self._lock:
             try:
+                serialized = json.dumps(self._data, indent=2, ensure_ascii=False)
                 self.file_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp_path = self.file_path.with_suffix(self.file_path.suffix + ".tmp")
                 with open(tmp_path, "w", encoding="utf-8") as f:
-                    json.dump(self._data, f, indent=2, ensure_ascii=False)
+                    f.write(serialized)
                     f.flush()
                     try:
                         os.fsync(f.fileno())
                     except Exception:
                         pass
                 os.replace(tmp_path, self.file_path)
-            except Exception:
-                pass
-        if sync_cloud and self._enable_cloud_sync:
+            except Exception as e:
+                logger.error(f"Falha ao persistir banco em {self.file_path}: {e}")
+                return
+        if sync_cloud and self._enable_cloud_sync and serialized:
             try:
                 from bot_99freelas.storage.cloud_sync import cloud_sync
                 if cloud_sync.is_enabled():
-                    cloud_sync.schedule_push(self._data)
-            except Exception:
-                pass
+                    cloud_sync.schedule_push(json.loads(serialized))
+            except Exception as e:
+                logger.debug(f"Falha ao agendar CloudSync: {e}")
 
     def is_project_seen(self, project_id: str) -> bool:
         """Verifica se um projeto já foi visto anteriormente."""
-        return project_id in self._data.get("projects", {})
+        with self._lock:
+            return str(project_id) in self._data.get("projects", {})
 
     def record_project(
         self,
@@ -127,41 +144,42 @@ class Database:
         is_exclusive: bool = False,
     ) -> None:
         """Salva ou atualiza informações detalhadas do projeto no histórico."""
-        projects = self._data.setdefault("projects", {})
-        existing = projects.get(project_id, {})
-        now_iso = datetime.now().isoformat()
-        final_desc = description or existing.get("description", "")
-        if status == "rejected" and len(final_desc) > 500:
-            final_desc = final_desc[:500].rstrip() + "..."
-        projects[project_id] = {
-            "id": project_id,
-            "url": url,
-            "title": title,
-            "description": final_desc,
-            "category": category or existing.get("category", ""),
-            "subcategory": subcategory or existing.get("subcategory", ""),
-            "experience_level": experience_level or existing.get("experience_level", ""),
-            "client_last_seen": client_last_seen or existing.get("client_last_seen", ""),
-            "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
-            "enriched": bool(enriched or existing.get("enriched", False)),
-            "published_at": published_at or existing.get("published_at"),
-            "is_exclusive": bool(is_exclusive or existing.get("is_exclusive", False)),
-            "budget_min": budget_min,
-            "budget_max": budget_max,
-            "proposals_count": proposals_count,
-            "client_name": client_name,
-            "score": score,
-            "status": status,
-            "reasons": reasons,
-            "matched_tags": matched_tags if matched_tags is not None else existing.get("matched_tags", []),
-            "warnings": warnings if warnings is not None else existing.get("warnings", []),
-            "ai_analysis": ai_analysis if ai_analysis is not None else existing.get("ai_analysis"),
-            "source_url": source_url or existing.get("source_url", ""),
-            "first_seen_at": existing.get("first_seen_at", now_iso),
-            "updated_at": now_iso,
-        }
-        self._prune_old_rejected_projects(max_total=500, keep_recent=400)
-        self._save()
+        with self._lock:
+            projects = self._data.setdefault("projects", {})
+            existing = projects.get(project_id, {})
+            now_iso = datetime.now().isoformat()
+            final_desc = description or existing.get("description", "")
+            if status == "rejected" and len(final_desc) > 500:
+                final_desc = final_desc[:500].rstrip() + "..."
+            projects[project_id] = {
+                "id": project_id,
+                "url": url,
+                "title": title,
+                "description": final_desc,
+                "category": category or existing.get("category", ""),
+                "subcategory": subcategory or existing.get("subcategory", ""),
+                "experience_level": experience_level or existing.get("experience_level", ""),
+                "client_last_seen": client_last_seen or existing.get("client_last_seen", ""),
+                "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
+                "enriched": bool(enriched or existing.get("enriched", False)),
+                "published_at": published_at or existing.get("published_at"),
+                "is_exclusive": bool(is_exclusive or existing.get("is_exclusive", False)),
+                "budget_min": budget_min,
+                "budget_max": budget_max,
+                "proposals_count": proposals_count,
+                "client_name": client_name,
+                "score": score,
+                "status": status,
+                "reasons": reasons,
+                "matched_tags": matched_tags if matched_tags is not None else existing.get("matched_tags", []),
+                "warnings": warnings if warnings is not None else existing.get("warnings", []),
+                "ai_analysis": ai_analysis if ai_analysis is not None else existing.get("ai_analysis"),
+                "source_url": source_url or existing.get("source_url", ""),
+                "first_seen_at": existing.get("first_seen_at", now_iso),
+                "updated_at": now_iso,
+            }
+            self._prune_old_rejected_projects(max_total=500, keep_recent=400)
+            self._save()
 
     def _prune_old_rejected_projects(self, max_total: int = 500, keep_recent: int = 400) -> int:
         """Mantém o histórico enxuto removendo apenas projetos rejeitados antigos sem propostas associadas."""
@@ -186,22 +204,46 @@ class Database:
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         """Retorna um projeto salvo pelo ID."""
-        proj = self._data.get("projects", {}).get(str(project_id))
-        return dict(proj) if proj else None
+        with self._lock:
+            proj = self._data.get("projects", {}).get(str(project_id))
+            return dict(proj) if proj else None
+
+    def get_projects_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        """Retorna uma cópia segura de todos os projetos para leitura concorrente."""
+        with self._lock:
+            return {str(k): dict(v) for k, v in self._data.get("projects", {}).items()}
 
     def update_project(self, project_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Atualiza campos específicos de um projeto já salvo."""
-        projects = self._data.get("projects", {})
-        proj = projects.get(str(project_id))
-        if not proj:
-            return None
-        proj.update(updates)
-        proj["updated_at"] = datetime.now().isoformat()
-        self._save()
-        return dict(proj)
+        with self._lock:
+            projects = self._data.get("projects", {})
+            proj = projects.get(str(project_id))
+            if not proj:
+                return None
+            proj.update(updates)
+            proj["updated_at"] = datetime.now().isoformat()
+            self._save()
+            return dict(proj)
+
+    def update_projects_batch(self, updates_map: Dict[str, Dict[str, Any]]) -> int:
+        """Atualiza vários projetos em lote com apenas uma gravação atômica em disco (Card 16.3)."""
+        updated_count = 0
+        now_iso = datetime.now().isoformat()
+        with self._lock:
+            projects = self._data.get("projects", {})
+            for pid, updates in updates_map.items():
+                proj = projects.get(str(pid))
+                if not proj:
+                    continue
+                proj.update(updates)
+                proj["updated_at"] = now_iso
+                updated_count += 1
+            if updated_count > 0:
+                self._save()
+        return updated_count
 
     def build_project_from_dict(self, pinfo: Dict[str, Any], project_id: str = "") -> Any:
-        """Reconstrói um objeto Project completo a partir do registro salvo no banco (preservando frescor e skills)."""
+        """Reconstrói um objeto Project completo a partir do registro salvo no banco (preservando frescor, skills e last_seen)."""
         from bot_99freelas.models.project import Project, ClientProfile
 
         pid = str(project_id or pinfo.get("id") or "")
@@ -227,7 +269,10 @@ class Database:
             published_at=pub_dt,
             is_exclusive=bool(pinfo.get("is_exclusive", False)),
             skills_required=list(pinfo.get("skills_required") or []),
-            client=ClientProfile(name=pinfo.get("client_name") or "Cliente"),
+            client=ClientProfile(
+                name=pinfo.get("client_name") or "Cliente",
+                last_seen=pinfo.get("client_last_seen") or None,
+            ),
         )
 
     def record_proposal(
@@ -242,38 +287,51 @@ class Database:
         pricing_rationale: str = "",
     ) -> int:
         """Grava uma proposta gerada para o projeto com metadados de estilo e estratégia (Card 12.1 & 12.4)."""
-        proposals = self._data.setdefault("proposals", [])
-        prop_id = len(proposals) + 1
-        proj_info = self._data.get("projects", {}).get(str(project_id), {})
-        active_strategy = pricing_strategy or str(self.get_search_config().get("pricing_strategy", "conquista"))
-        proposals.append({
-            "id": prop_id,
-            "project_id": project_id,
-            "price": price,
-            "delivery_days": max(1, int(delivery_days or 1)),
-            "proposal_text": proposal_text,
-            "status": status,
-            "style": style or "equilibrada",
-            "pricing_strategy": active_strategy,
-            "pricing_rationale": pricing_rationale or "",
-            "initial_proposals_count": int(proj_info.get("proposals_count") or 0),
-            "created_at": datetime.now().isoformat(),
-        })
-        self._save()
-        return prop_id
+        with self._lock:
+            proposals = self._data.setdefault("proposals", [])
+            prop_id = max((int(p.get("id") or 0) for p in proposals), default=0) + 1
+            proj_info = self._data.get("projects", {}).get(str(project_id), {})
+            active_strategy = pricing_strategy or str(self.get_search_config().get("pricing_strategy", "conquista"))
+            proposals.append({
+                "id": prop_id,
+                "project_id": project_id,
+                "price": price,
+                "delivery_days": max(1, int(delivery_days or 1)),
+                "proposal_text": proposal_text,
+                "status": status,
+                "style": style or "equilibrada",
+                "pricing_strategy": active_strategy,
+                "pricing_rationale": pricing_rationale or "",
+                "initial_proposals_count": int(proj_info.get("proposals_count") or 0),
+                "created_at": datetime.now().isoformat(),
+            })
+            self._save()
+            return prop_id
 
     def get_today_connections_used(self) -> int:
         """Retorna o número de conexões gastas hoje."""
-        today = date.today().isoformat()
-        return self._data.setdefault("daily_connections", {}).get(today, 0)
+        with self._lock:
+            today = date.today().isoformat()
+            return self._data.setdefault("daily_connections", {}).get(today, 0)
 
     def increment_today_connections(self) -> int:
         """Registra o uso de uma conexão hoje."""
-        today = date.today().isoformat()
-        current = self._data.setdefault("daily_connections", {}).get(today, 0)
-        self._data["daily_connections"][today] = current + 1
-        self._save()
-        return current + 1
+        with self._lock:
+            today = date.today().isoformat()
+            current = self._data.setdefault("daily_connections", {}).get(today, 0)
+            self._data["daily_connections"][today] = current + 1
+            self._save()
+            return current + 1
+
+    def set_proposal_dry_run(self, dry_run: bool) -> bool:
+        """Atualiza e persiste o modo DRY-RUN/LIVE no banco para sobreviver a reinícios (Card 16.2)."""
+        val = bool(dry_run)
+        settings.PROPOSAL_DRY_RUN = val
+        with self._lock:
+            cfg = self._data.setdefault("search_config", {})
+            cfg["proposal_dry_run"] = val
+            self._save()
+        return val
 
     def get_max_connections_per_day(self) -> int:
         """Retorna o limite diário configurável de propostas (prioriza painel, fallback .env)."""
@@ -380,22 +438,23 @@ class Database:
 
     def cleanup_saturated_pending_proposals(self, max_proposals: Optional[int] = None) -> Dict[str, Any]:
         """Descarta propostas pendentes cujos projetos já estouraram o limite de concorrência."""
-        limit = int(max_proposals) if max_proposals is not None else int(self.get_search_config().get("max_proposals", settings.MAX_PROPOSALS))
-        projects = self._data.get("projects", {})
-        removed_ids: List[int] = []
-        now_iso = datetime.now().isoformat()
-        for p in self._data.get("proposals", []):
-            if p.get("status") != "pending_approval":
-                continue
-            proj = projects.get(str(p.get("project_id")), {})
-            if int(proj.get("proposals_count") or 0) > limit:
-                p["status"] = "rejected"
-                p["rejected_at"] = now_iso
-                p["rejection_reason"] = f"Concorrência saturada ({proj.get('proposals_count')} > {limit} propostas)"
-                removed_ids.append(int(p.get("id")))
-        if removed_ids:
-            self._save()
-        return {"removed_count": len(removed_ids), "removed_ids": removed_ids, "max_proposals": limit}
+        with self._lock:
+            limit = int(max_proposals) if max_proposals is not None else int(self.get_search_config().get("max_proposals", settings.MAX_PROPOSALS))
+            projects = self._data.get("projects", {})
+            removed_ids: List[int] = []
+            now_iso = datetime.now().isoformat()
+            for p in self._data.get("proposals", []):
+                if p.get("status") != "pending_approval":
+                    continue
+                proj = projects.get(str(p.get("project_id")), {})
+                if int(proj.get("proposals_count") or 0) > limit:
+                    p["status"] = "rejected"
+                    p["rejected_at"] = now_iso
+                    p["rejection_reason"] = f"Concorrência saturada ({proj.get('proposals_count')} > {limit} propostas)"
+                    removed_ids.append(int(p.get("id")))
+            if removed_ids:
+                self._save()
+            return {"removed_count": len(removed_ids), "removed_ids": removed_ids, "max_proposals": limit}
 
     def update_proposal_text(
         self,
@@ -406,23 +465,24 @@ class Database:
         style: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """Atualiza o texto, preço, prazo e/ou estilo de uma proposta pendente (Card 11.3 & 12.4)."""
-        proposals = self._data.get("proposals", [])
-        for p in proposals:
-            if p.get("id") == prop_id:
-                p["proposal_text"] = new_text.strip()
-                if price is not None and price > 0:
-                    p["price"] = round(float(price), 2)
-                if delivery_days is not None:
-                    try:
-                        p["delivery_days"] = max(1, min(180, int(delivery_days)))
-                    except (TypeError, ValueError):
-                        pass
-                if style:
-                    p["style"] = str(style).strip().lower()
-                p["updated_at"] = datetime.now().isoformat()
-                self._save()
-                return True, f"Proposta #{prop_id} salva com sucesso."
-        return False, f"Proposta #{prop_id} não encontrada."
+        with self._lock:
+            proposals = self._data.get("proposals", [])
+            for p in proposals:
+                if p.get("id") == prop_id:
+                    p["proposal_text"] = new_text.strip()
+                    if price is not None and price > 0:
+                        p["price"] = round(float(price), 2)
+                    if delivery_days is not None:
+                        try:
+                            p["delivery_days"] = max(1, min(180, int(delivery_days)))
+                        except (TypeError, ValueError):
+                            pass
+                    if style:
+                        p["style"] = str(style).strip().lower()
+                    p["updated_at"] = datetime.now().isoformat()
+                    self._save()
+                    return True, f"Proposta #{prop_id} salva com sucesso."
+            return False, f"Proposta #{prop_id} não encontrada."
 
     def update_proposal_delivery_days(self, prop_id: int, new_days: int) -> Tuple[bool, str, Optional[int]]:
         """Atualiza o prazo em dias úteis de uma proposta pendente (Card 11.3)."""
@@ -430,15 +490,16 @@ class Database:
             clean_days = max(1, min(180, int(new_days)))
         except (TypeError, ValueError):
             return False, "Prazo inválido informado.", None
-        for p in self._data.get("proposals", []):
-            if p.get("id") == prop_id:
-                if p.get("status") != "pending_approval":
-                    return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
-                p["delivery_days"] = clean_days
-                p["updated_at"] = datetime.now().isoformat()
-                self._save()
-                return True, f"Prazo da proposta #{prop_id} ajustado para {clean_days} dia(s) úteis.", clean_days
-        return False, f"Proposta #{prop_id} não encontrada.", None
+        with self._lock:
+            for p in self._data.get("proposals", []):
+                if p.get("id") == prop_id:
+                    if p.get("status") != "pending_approval":
+                        return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
+                    p["delivery_days"] = clean_days
+                    p["updated_at"] = datetime.now().isoformat()
+                    self._save()
+                    return True, f"Prazo da proposta #{prop_id} ajustado para {clean_days} dia(s) úteis.", clean_days
+            return False, f"Proposta #{prop_id} não encontrada.", None
 
     def update_proposal_price(self, prop_id: int, new_price: float) -> Tuple[bool, str, Optional[float]]:
         """Atualiza o valor de uma proposta pendente respeitando piso mínimo de R$ 50,00 (Card 10.4)."""
@@ -448,16 +509,17 @@ class Database:
             return False, "Valor inválido informado.", None
         if clean_price < 50.0:
             clean_price = 50.0
-        proposals = self._data.get("proposals", [])
-        for p in proposals:
-            if p.get("id") == prop_id:
-                if p.get("status") != "pending_approval":
-                    return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
-                p["price"] = clean_price
-                p["updated_at"] = datetime.now().isoformat()
-                self._save()
-                return True, f"Valor da proposta #{prop_id} ajustado para R$ {clean_price:.2f}.", clean_price
-        return False, f"Proposta #{prop_id} não encontrada.", None
+        with self._lock:
+            proposals = self._data.get("proposals", [])
+            for p in proposals:
+                if p.get("id") == prop_id:
+                    if p.get("status") != "pending_approval":
+                        return False, f"Proposta #{prop_id} não está pendente (status: {p.get('status')}).", None
+                    p["price"] = clean_price
+                    p["updated_at"] = datetime.now().isoformat()
+                    self._save()
+                    return True, f"Valor da proposta #{prop_id} ajustado para R$ {clean_price:.2f}.", clean_price
+            return False, f"Proposta #{prop_id} não encontrada.", None
 
     def approve_proposal(
         self,
@@ -468,89 +530,94 @@ class Database:
         auto_submitted: bool = False,
         delivery_days: Optional[int] = None,
     ) -> Tuple[bool, str]:
-        """Aprova e despacha a proposta pendente, respeitando os limites diários (Card 6.2, 7.4 & 11.3)."""
-        max_conns = self.get_max_connections_per_day()
-        if not self.can_send_proposal_today():
-            return False, f"Limite diário de {max_conns} conexões atingido."
+        """Aprova e despacha a proposta pendente com trava atômica anti-duplicidade (Card 6.2, 7.4, 11.3 & 16.2)."""
+        with self._lock:
+            max_conns = self.get_max_connections_per_day()
+            if not self.can_send_proposal_today():
+                return False, f"Limite diário de {max_conns} conexões atingido."
 
-        proposals = self._data.get("proposals", [])
-        target = None
-        for p in proposals:
-            if p.get("id") == prop_id:
-                target = p
-                break
+            proposals = self._data.get("proposals", [])
+            target = None
+            for p in proposals:
+                if p.get("id") == prop_id:
+                    target = p
+                    break
 
-        if not target:
-            return False, f"Proposta #{prop_id} não encontrada."
+            if not target:
+                return False, f"Proposta #{prop_id} não encontrada."
 
-        if target.get("status") != "pending_approval":
-            return False, f"Proposta #{prop_id} não está pendente de aprovação (status atual: {target.get('status')})."
+            if target.get("status") != "pending_approval":
+                return False, f"Proposta #{prop_id} não está pendente de aprovação (status atual: {target.get('status')})."
 
-        final_text = edited_text.strip() if edited_text else target.get("proposal_text", "")
-        final_price = float(price) if (price is not None and price > 0) else float(target.get("price", 0.0))
-        if delivery_days is not None:
-            try:
-                final_days = max(1, min(180, int(delivery_days)))
-            except (TypeError, ValueError):
-                final_days = int(target.get("delivery_days", 2))
-        else:
-            final_days = max(1, int(target.get("delivery_days", 2)))
+            final_text = edited_text.strip() if edited_text else target.get("proposal_text", "")
+            final_price = float(price) if (price is not None and price > 0) else float(target.get("price", 0.0))
+            if delivery_days is not None:
+                try:
+                    final_days = max(1, min(180, int(delivery_days)))
+                except (TypeError, ValueError):
+                    final_days = int(target.get("delivery_days", 2))
+            else:
+                final_days = max(1, int(target.get("delivery_days", 2)))
 
-        proj_id = str(target.get("project_id", ""))
-        proj_info = self._data.get("projects", {}).get(proj_id, {})
+            proj_id = str(target.get("project_id", ""))
+            proj_info = dict(self._data.get("projects", {}).get(proj_id, {}))
+
+            # Marca como 'submitting' sob lock para bloquear envios concorrentes/duplo clique
+            target["status"] = "submitting"
 
         simulated = settings.PROPOSAL_DRY_RUN
         submission_msg = "Aprovada localmente."
 
         if dispatch:
-            from bot_99freelas.models.project import Project, ClientProfile
-            from bot_99freelas.proposals.generator import GeneratedProposal
-            from bot_99freelas.crawler.submitter import proposal_submitter
+            try:
+                from bot_99freelas.proposals.generator import GeneratedProposal
+                from bot_99freelas.crawler.submitter import proposal_submitter
 
-            proj_obj = Project(
-                id=proj_id or f"prop-{prop_id}",
-                url=proj_info.get("url") or f"https://www.99freelas.com.br/project/{proj_id}",
-                title=proj_info.get("title") or "Projeto 99Freelas",
-                description=proj_info.get("reasons") or "",
-                category="Desenvolvimento",
-                budget_min=proj_info.get("budget_min"),
-                budget_max=proj_info.get("budget_max"),
-                proposals_count=int(proj_info.get("proposals_count", 0)),
-                client=ClientProfile(name=proj_info.get("client_name") or "Cliente"),
-            )
-            prop_obj = GeneratedProposal(
-                text=final_text,
-                price=final_price,
-                delivery_days=final_days,
-                summary_hook="Aprovação humana",
-                scope_protection_clause="Escopo aprovado",
-            )
-            sub_res = proposal_submitter.submit(proj_obj, prop_obj, increment_connection=False)
-            if not sub_res.success:
-                return False, f"Falha ao enviar proposta #{prop_id} no 99Freelas: {sub_res.message}"
-            simulated = sub_res.simulated
-            submission_msg = sub_res.message
+                proj_obj = self.build_project_from_dict(proj_info, project_id=proj_id or f"prop-{prop_id}")
+                prop_obj = GeneratedProposal(
+                    text=final_text,
+                    price=final_price,
+                    delivery_days=final_days,
+                    summary_hook="Aprovação humana",
+                    scope_protection_clause="Escopo aprovado",
+                )
+                sub_res = proposal_submitter.submit(proj_obj, prop_obj, increment_connection=False)
+                if not sub_res.success:
+                    with self._lock:
+                        target["status"] = "pending_approval"
+                    return False, f"Falha ao enviar proposta #{prop_id} no 99Freelas: {sub_res.message}"
+                simulated = sub_res.simulated
+                submission_msg = sub_res.message
+            except Exception as e:
+                with self._lock:
+                    target["status"] = "pending_approval"
+                return False, f"Falha ao enviar proposta #{prop_id} no 99Freelas: {e}"
 
-        target["proposal_text"] = final_text
-        target["price"] = final_price
-        target["delivery_days"] = final_days
-        target["status"] = "sent"
-        target["simulated"] = simulated
-        target["auto_submitted"] = bool(auto_submitted)
-        target["submission_message"] = submission_msg
-        target["approved_at"] = datetime.now().isoformat()
+        with self._lock:
+            target["proposal_text"] = final_text
+            target["price"] = final_price
+            target["delivery_days"] = final_days
+            target["status"] = "sent"
+            target["simulated"] = simulated
+            target["auto_submitted"] = bool(auto_submitted)
+            target["submission_message"] = submission_msg
+            target["approved_at"] = datetime.now().isoformat()
 
-        if proj_id and proj_id in self._data.get("projects", {}):
-            self._data["projects"][proj_id]["status"] = "proposal_sent"
+            if proj_id and proj_id in self._data.get("projects", {}):
+                self._data["projects"][proj_id]["status"] = "proposal_sent"
 
-        self.increment_today_connections()
-        self._save()
+            today = date.today().isoformat()
+            conns = self._data.setdefault("daily_connections", {})
+            conns[today] = int(conns.get(today, 0)) + 1
+            used_now = conns[today]
+            self._save()
+
         mode_label = "[DRY-RUN]" if simulated else "[ENVIO LIVE]"
         origin_label = " [AUTO ≥90%]" if auto_submitted else ""
         return (
             True,
             f"Proposta #{prop_id} aprovada com sucesso! {mode_label}{origin_label} "
-            f"Conexão debitada ({self.get_today_connections_used()}/{max_conns}).",
+            f"Conexão debitada ({used_now}/{max_conns}).",
         )
 
     def get_search_config(self) -> Dict[str, Any]:
@@ -689,8 +756,12 @@ class Database:
                 val.lower() in ("true", "1", "yes", "on") if isinstance(val, str) else bool(val)
             )
 
-        self._data["search_config"] = current
-        self._save()
+        with self._lock:
+            existing_saved = self._data.get("search_config", {})
+            if "proposal_dry_run" in existing_saved and "proposal_dry_run" not in new_config:
+                current["proposal_dry_run"] = existing_saved["proposal_dry_run"]
+            self._data["search_config"] = current
+            self._save()
         return current
 
     def get_freelancer_profile(self) -> Dict[str, Any]:
@@ -722,33 +793,35 @@ class Database:
 
     def save_freelancer_profile(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Persiste o perfil e portfólio pessoal do freelancer."""
-        current = self.get_freelancer_profile()
-        for key in ("name", "headline", "bio", "skills", "portfolio_cases", "portfolio_url", "github_url", "differentials", "tone_of_voice"):
-            if key in updates and updates[key] is not None:
-                current[key] = str(updates[key]).strip()
-        self._data["freelancer_profile"] = current
-        self._save()
-        return current
+        with self._lock:
+            current = self.get_freelancer_profile()
+            for key in ("name", "headline", "bio", "skills", "portfolio_cases", "portfolio_url", "github_url", "differentials", "tone_of_voice"):
+                if key in updates and updates[key] is not None:
+                    current[key] = str(updates[key]).strip()
+            self._data["freelancer_profile"] = current
+            self._save()
+            return current
 
     def reject_proposal(self, prop_id: int, reason: Optional[str] = None) -> Tuple[bool, str]:
         """Descarta uma proposta pendente sem debitar conexões."""
-        proposals = self._data.get("proposals", [])
-        target = None
-        for p in proposals:
-            if p.get("id") == prop_id:
-                target = p
-                break
+        with self._lock:
+            proposals = self._data.get("proposals", [])
+            target = None
+            for p in proposals:
+                if p.get("id") == prop_id:
+                    target = p
+                    break
 
-        if not target:
-            return False, f"Proposta #{prop_id} não encontrada."
+            if not target:
+                return False, f"Proposta #{prop_id} não encontrada."
 
-        target["status"] = "rejected"
-        target["rejected_at"] = datetime.now().isoformat()
-        if reason:
-            target["rejection_reason"] = reason
+            target["status"] = "rejected"
+            target["rejected_at"] = datetime.now().isoformat()
+            if reason:
+                target["rejection_reason"] = reason
 
-        self._save()
-        return True, f"Proposta #{prop_id} descartada sem gasto de conexão."
+            self._save()
+            return True, f"Proposta #{prop_id} descartada sem gasto de conexão."
 
     def get_hourly_metrics(self) -> Dict[str, Any]:
         """Calcula métricas das últimas horas e consolida estatísticas para o relatório executivo (Card 6.6)."""

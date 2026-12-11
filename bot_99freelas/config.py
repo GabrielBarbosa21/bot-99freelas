@@ -121,6 +121,7 @@ class Settings(BaseModel):
     )
     TELEGRAM_BOT_TOKEN: str = Field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", ""))
     TELEGRAM_CHAT_ID: str = Field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", ""))
+    TELEGRAM_WEBHOOK_SECRET: str = Field(default_factory=lambda: os.getenv("TELEGRAM_WEBHOOK_SECRET", ""))
 
     # WhatsApp Copilot (Card 6.4, 6.5, 6.6)
     WHATSAPP_ENABLED: bool = Field(
@@ -141,16 +142,14 @@ class Settings(BaseModel):
     # Inteligência Artificial (Google Gemini)
     GEMINI_API_KEY: str = Field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     GEMINI_MODEL: str = Field(
-        default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
     )
 
     def get_data_dir(self) -> Path:
-        """Retorna o diretório persistente de dados (prioriza DATA_DIR ou /app/data no Docker)."""
+        """Retorna o diretório persistente de dados (prioriza DATA_DIR ou BASE_DIR/data)."""
         configured = self.DATA_DIR or os.getenv("DATA_DIR", "")
         if configured:
             return Path(configured)
-        if os.getenv("DOCKER"):
-            return BASE_DIR / "data"
         return BASE_DIR / "data"
 
     def get_security_warnings(self) -> list[str]:

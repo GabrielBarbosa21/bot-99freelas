@@ -236,7 +236,7 @@ class ProjectFilter:
                     )
         return None
 
-    def evaluate(self, project: Project, force_ai: bool = False) -> FilterResult:
+    def evaluate(self, project: Project, force_ai: bool = False, use_ai: bool = True) -> FilterResult:
         reasons: List[str] = []
         warnings: List[str] = []
         text_to_check = f"{project.title} {project.description} {' '.join(project.skills_required)}".lower()
@@ -339,43 +339,44 @@ class ProjectFilter:
         ai_analysis: Optional[Dict[str, Any]] = None
         ai_error: Optional[str] = None
 
-        # 🤖 9. Refinamento e Validação Crítica com IA Gemini (se configurado)
-        try:
-            from bot_99freelas.intelligence.gemini import gemini_service
-            if gemini_service.is_configured() and (force_ai or final_score >= 35.0):
-                ai_eval = gemini_service.evaluate_project(project)
-                if ai_eval and isinstance(ai_eval, dict):
-                    ai_analysis = ai_eval
-                    ai_score = float(ai_eval.get("score", final_score))
-                    ai_reason = ai_eval.get("reason", "")
-                    ai_accepted = bool(ai_eval.get("accepted", accepted))
+        # 🤖 9. Refinamento e Validação Crítica com IA Gemini (se configurado e habilitado)
+        if use_ai:
+            try:
+                from bot_99freelas.intelligence.gemini import gemini_service
+                if gemini_service.is_configured() and (force_ai or final_score >= 35.0):
+                    ai_eval = gemini_service.evaluate_project(project)
+                    if ai_eval and isinstance(ai_eval, dict):
+                        ai_analysis = ai_eval
+                        ai_score = float(ai_eval.get("score", final_score))
+                        ai_reason = ai_eval.get("reason", "")
+                        ai_accepted = bool(ai_eval.get("accepted", accepted))
 
-                    # Calibra com a IA
-                    final_score = round((final_score * 0.4) + (ai_score * 0.6), 1)
-                    accepted = ai_accepted and (final_score >= 50.0)
+                        # Calibra com a IA
+                        final_score = round((final_score * 0.4) + (ai_score * 0.6), 1)
+                        accepted = ai_accepted and (final_score >= 50.0)
 
-                    if ai_reason:
-                        if accepted:
-                            reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
-                        else:
-                            warnings.append(f"🤖 IA Gemini rejeitou: {ai_reason}")
-                            reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
+                        if ai_reason:
+                            if accepted:
+                                reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
+                            else:
+                                warnings.append(f"🤖 IA Gemini rejeitou: {ai_reason}")
+                                reasons.append(f"🤖 IA Gemini ({ai_score:.0f} pts): {ai_reason}")
 
-                    tech_angle = ai_eval.get("technical_angle")
-                    if tech_angle:
-                        reasons.append(f"💡 Ângulo IA sugerido: {tech_angle}")
-                elif gemini_service.last_error:
-                    ai_error = gemini_service.last_error
-                    logger.warning(f"Gemini não retornou avaliação para '{project.title}': {ai_error}")
-                    if final_score > 84.0:
-                        final_score = 84.0
-                    warnings.append("⚠️ IA Gemini indisponível nesta triagem (score limitado a 84 por segurança).")
-        except Exception as e:
-            ai_error = str(e)
-            logger.warning(f"Falha ao avaliar projeto '{project.title}' com Gemini: {e}")
-            if final_score > 84.0:
-                final_score = 84.0
-            warnings.append("⚠️ Erro ao consultar IA Gemini (score limitado a 84 por segurança).")
+                        tech_angle = ai_eval.get("technical_angle")
+                        if tech_angle:
+                            reasons.append(f"💡 Ângulo IA sugerido: {tech_angle}")
+                    elif gemini_service.last_error:
+                        ai_error = gemini_service.last_error
+                        logger.warning(f"Gemini não retornou avaliação para '{project.title}': {ai_error}")
+                        if final_score > 84.0:
+                            final_score = 84.0
+                        warnings.append("⚠️ IA Gemini indisponível nesta triagem (score limitado a 84 por segurança).")
+            except Exception as e:
+                ai_error = str(e)
+                logger.warning(f"Falha ao avaliar projeto '{project.title}' com Gemini: {e}")
+                if final_score > 84.0:
+                    final_score = 84.0
+                warnings.append("⚠️ Erro ao consultar IA Gemini (score limitado a 84 por segurança).")
 
         if accepted and final_score >= 90.0:
             reasons.append("🔥 Prioridade Máxima Sniper: Score 90+!")

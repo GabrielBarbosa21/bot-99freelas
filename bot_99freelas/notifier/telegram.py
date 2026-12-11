@@ -2,8 +2,10 @@
 
 import os
 import re
+import hmac
 import json
 import html
+import secrets
 import logging
 import urllib.request
 import urllib.error
@@ -64,6 +66,7 @@ class TelegramNotifier:
             "notify_scans": True,
             "notify_hourly": True,
             "webhook_url": "",
+            "webhook_secret": os.getenv("TELEGRAM_WEBHOOK_SECRET") or settings.TELEGRAM_WEBHOOK_SECRET or "",
         }
         if self._config_path.exists():
             try:
@@ -71,8 +74,8 @@ class TelegramNotifier:
                     saved = json.load(f)
                 if isinstance(saved, dict):
                     for k, v in saved.items():
-                        # Não sobrescreve token/chat_id válido do env com string vazia
-                        if k in ("bot_token", "chat_id") and not v and cfg.get(k):
+                        # Não sobrescreve token/chat_id/secret válido do env com string vazia
+                        if k in ("bot_token", "chat_id", "webhook_secret") and not v and cfg.get(k):
                             continue
                         cfg[k] = v
             except Exception as e:
@@ -86,7 +89,7 @@ class TelegramNotifier:
         for key in ("enabled", "notify_proposals", "notify_scans", "notify_hourly"):
             if key in updates:
                 cfg[key] = bool(updates[key])
-        for key in ("bot_token", "chat_id", "webhook_url"):
+        for key in ("bot_token", "chat_id", "webhook_url", "webhook_secret"):
             if key in updates and updates[key] is not None:
                 val = str(updates[key]).strip()
                 if key == "bot_token" and val.startswith("•••"):
@@ -229,14 +232,32 @@ class TelegramNotifier:
         })
         return bool(res.get("ok"))
 
-    def setup_webhook(self, webhook_url: str) -> Dict[str, Any]:
-        """Registra o Webhook oficial e os comandos de menu no Telegram."""
-        res = self._api_call("setWebhook", {
+    def get_webhook_secret(self) -> str:
+        """Retorna o segredo configurado para validar X-Telegram-Bot-Api-Secret-Token."""
+        cfg = self._load_config()
+        return str(cfg.get("webhook_secret") or "").strip()
+
+    def verify_webhook_secret(self, incoming_secret: Optional[str]) -> bool:
+        """Valida o header X-Telegram-Bot-Api-Secret-Token quando houver segredo configurado (Card 16.1)."""
+        expected = self.get_webhook_secret()
+        if not expected:
+            return True
+        provided = str(incoming_secret or "").strip()
+        if not provided:
+            return False
+        return hmac.compare_digest(provided, expected)
+
+    def setup_webhook(self, webhook_url: str, secret_token: Optional[str] = None) -> Dict[str, Any]:
+        """Registra o Webhook oficial com secret_token e os comandos de menu no Telegram."""
+        chosen_secret = (secret_token or self.get_webhook_secret() or secrets.token_urlsafe(24)).strip()
+        payload: Dict[str, Any] = {
             "url": webhook_url,
             "allowed_updates": ["message", "callback_query"],
-        })
+            "secret_token": chosen_secret,
+        }
+        res = self._api_call("setWebhook", payload)
         if res.get("ok"):
-            self.save_config({"webhook_url": webhook_url})
+            self.save_config({"webhook_url": webhook_url, "webhook_secret": chosen_secret})
             self.register_bot_commands()
         return res
 
@@ -1592,9 +1613,10 @@ class TelegramNotifier:
                 self.send_message_sync(text, chat_id=chat_id, reply_markup=kb, force=True)
             return {"ok": True, "auto_submit_enabled": enable}
 
-        # Alternar modo LIVE / DRY-RUN
+        # Alternar modo LIVE / DRY-RUN (persistido no DB - Card 16.2)
         if data in ("mode:live", "mode:dry"):
-            settings.PROPOSAL_DRY_RUN = (data == "mode:dry")
+            is_dry = (data == "mode:dry")
+            db.set_proposal_dry_run(is_dry)
             label = "🧪 DRY-RUN ativado" if settings.PROPOSAL_DRY_RUN else "🚀 LIVE (Envio Real) ativado!"
             if cq_id:
                 self.answer_callback_query(cq_id, label)
@@ -1902,14 +1924,23 @@ class TelegramNotifier:
                 from bot_99freelas.filters.relevance import ProjectFilter
                 pf = ProjectFilter()
                 app_cnt = 0
+                batch_updates: Dict[str, Dict[str, Any]] = {}
                 for pid, pinfo in list(db._data.get("projects", {}).items()):
                     if pinfo.get("status") == "proposal_sent":
                         continue
                     proj_obj = db.build_project_from_dict(pinfo, project_id=str(pid))
-                    ev = pf.evaluate(proj_obj, force_ai=False)
+                    ev = pf.evaluate(proj_obj, force_ai=False, use_ai=False)
                     if ev.accepted:
                         app_cnt += 1
-                    db.update_project(str(pid), {"score": ev.score, "status": "approved" if ev.accepted else "rejected", "reasons": "; ".join(ev.reasons), "matched_tags": ev.matched_tags})
+                    batch_updates[str(pid)] = {
+                        "score": ev.score,
+                        "status": "approved" if ev.accepted else "rejected",
+                        "reasons": "; ".join(ev.reasons),
+                        "matched_tags": ev.matched_tags,
+                        "warnings": ev.warnings,
+                    }
+                if batch_updates:
+                    db.update_projects_batch(batch_updates)
                 if cq_id:
                     self.answer_callback_query(cq_id, f"Feed reavaliado! {app_cnt} aprovados.")
             text, kb = self._build_filtros_response()
@@ -1992,7 +2023,13 @@ class TelegramNotifier:
                 if cq_id:
                     self.answer_callback_query(cq_id, "✨ Gerando follow-up humano...")
                 chat_monitor.generate_followup_for_conversation(cid)
-                text, kb = self._build_followup_response(index=idx)
+                # Localiza o índice exato da conversa `cid` na lista de follow-ups (Card 16.4)
+                stale_items = chat_monitor.get_stale_followups()
+                matched_idx = next(
+                    (i for i, item in enumerate(stale_items) if str(item.get("conversation_id")) == str(cid)),
+                    idx,
+                )
+                text, kb = self._build_followup_response(index=matched_idx)
                 if msg_id:
                     self.edit_message_text(chat_id, msg_id, text, reply_markup=kb)
                 else:

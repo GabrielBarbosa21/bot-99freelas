@@ -119,6 +119,26 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 - [ ] **Card 14.3**: Aprendizado Contínuo com Aprovações e Descartes Reais (few-shot no Gemini).
 - [x] **Card 14.4**: Observabilidade da VPS & Chat ao Vivo no `/status` do Telegram (RAM, disco, tamanho do DB, último ping do chat e CloudSync) + higiene do `.env` Docker.
 
+---
+
+### 📌 Fase 15: Motor de Conversão & Precisão Sniper 2.0
+- [x] **Card 15.1**: Enriquecimento Pré-Gemini (pré-triagem gratuita `pre_screen` + briefing completo antes da avaliação IA).
+- [x] **Card 15.2**: Perfil Freelancer 2.0 (cases reais, QA/UX e link de portfólio dinâmico no Gemini).
+- [x] **Card 15.3**: Expansão do Filtro Sniper para QA/UX, Mobile (React Native/Expo) e Java.
+- [x] **Card 15.4**: Sinais de Compra no Score (bônus cliente online recentemente + tratamento de projetos exclusivos Pro).
+- [x] **Card 15.5**: Priorização por Score na Varredura antes de alocar cota diária.
+- [x] **Card 15.6**: Estilo Inteligente (Analytics A/B `recommend_proposal_style`) e Auto-Deploy da VPS.
+
+---
+
+### 📌 Fase 16: Auditoria Geral, Blindagem de Segurança & Correções de Fluxo
+- [x] **Card 16.1 (#64)**: Blindagem de Webhooks (`WHATSAPP_WEBHOOK_SECRET` + validação de remetente, `X-Telegram-Bot-Api-Secret-Token` no Telegram), IP real atrás de proxy (`X-Forwarded-For`/`CF-Connecting-IP`), cookie `Secure` em HTTPS e mascaramento da `api_key` do WhatsApp.
+- [x] **Card 16.2 (#65)**: Thread-safety no `Database` (`RLock` + snapshot seguro para CloudSync), trava atômica anti-duplicidade (`submitting` + rollback) em `approve_proposal()`, persistência do modo `LIVE/DRY-RUN` no banco e preservação de `client_last_seen` em `build_project_from_dict()`.
+- [x] **Card 16.3 (#66)**: Correção da triagem IA com parâmetro explícito `use_ai` (Reavaliar Feed em lote sem queimar cota Gemini), correção de sobrescrita de `GEMINI_MODEL` (`gemini-2.5-flash-lite` + `DATA_DIR`), fallback de propostas sem `R$` e métricas reais de envio/conversão no `DashboardService`.
+- [x] **Card 16.4 (#67)**: Correções na Ponte de Chat (eliminação de chamada dupla ao Gemini e `get_conversation_messages`, preço real no fallback, remoção de Markdown `**`, preservação de estado em `DRY-RUN`), alerta de sessão HTML no Telegram, follow-up `Reescrever` por conversa exata e propagação completa no `FreelasParser`.
+- [x] **Card 16.5 (#68)**: Lock compartilhado entre varredura manual e loop automático, chamadas bloqueantes em `asyncio.to_thread()`, enfileiramento de rascunhos quando cota diária estiver cheia e melhoria de detecção (`JSESSIONID`) no `browser_login.py`.
+- [x] **Card 16.6 (#69)**: Isolamento total do `pytest` em `tests/conftest.py` (sem vazar `.env`/Telegram/Gemini/logs), validação do template `deploy/github-deploy-vps.yml` e suíte `tests/test_phase16_audit_fixes.py`.
+
 
 
 

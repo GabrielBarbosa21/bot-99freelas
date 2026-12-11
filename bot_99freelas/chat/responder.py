@@ -16,12 +16,15 @@ class ChatResponder:
         project: Optional[Project] = None,
         original_price: float = 280.0,
         history: Optional[List[ChatMessage]] = None,
+        use_ai: bool = True,
     ) -> str:
-        # Se o Gemini AI estiver configurado, tenta resposta generativa ultra-personalizada
-        if gemini_service.is_configured():
+        from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+
+        # Se o Gemini AI estiver configurado e habilitado, tenta resposta generativa ultra-personalizada
+        if use_ai and gemini_service.is_configured():
             ai_reply = gemini_service.answer_client_message(message, project, history)
             if ai_reply and len(ai_reply.strip()) > 15:
-                return ai_reply.strip()
+                return strip_markdown_for_99freelas(ai_reply.strip())
 
         intent = analysis.intent
         client_name = message.sender_name if message.sender_name and message.sender_name != "Cliente" else ""
@@ -32,7 +35,7 @@ class ChatResponder:
             return (
                 f"{greeting} Excelente notícia! Fico muito feliz em fecharmos essa parceria.\n\n"
                 "Para iniciarmos oficialmente com total segurança para você, basta clicar em "
-                "**'Aceitar Proposta'** aqui mesmo na página do projeto no 99Freelas.\n\n"
+                "'Aceitar Proposta' aqui mesmo na página do projeto no 99Freelas.\n\n"
                 "Assim que a plataforma liberar, daremos início imediato à primeira etapa de validação. "
                 "Já estou com o ambiente preparado!"
             )
@@ -43,7 +46,7 @@ class ChatResponder:
             return (
                 f"{greeting} Essa funcionalidade extra que você mencionou é uma ótima ideia e vai somar bastante ao projeto!\n\n"
                 f"Como ela vai além do escopo inicial acordado, podemos incluí-la facilmente através de um adicional "
-                f"de **R$ {estimated_extra:.2f}**, sem comprometer a qualidade nem atrasar o cronograma principal.\n\n"
+                f"de R$ {estimated_extra:.2f}, sem comprometer a qualidade nem atrasar o cronograma principal.\n\n"
                 "Prefere que já façamos tudo junto nesse pacote completo ou prefere finalizar a entrega principal primeiro?"
             )
 

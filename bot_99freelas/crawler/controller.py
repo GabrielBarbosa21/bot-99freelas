@@ -36,7 +36,8 @@ class MonitorController:
         self._last_chat_sync_ts: Optional[float] = None
         self._last_scan_summary: Dict[str, Any] = {}
         self._scan_in_progress = False
-        self._manual_scan_lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._manual_scan_lock = self._scan_lock
         self._cycles_count = 0
         self._restart_count = 0
         self._last_error: Optional[str] = None
@@ -155,12 +156,13 @@ class MonitorController:
             self.add_log("⏳ Solicitando parada suave do monitor...")
             return {"success": True, "message": "Solicitação de parada enviada."}
 
-    def record_scan_event(self, summary: Optional[Dict[str, Any]] = None) -> None:
+    def record_scan_event(self, summary: Optional[Dict[str, Any]] = None, from_loop: bool = True) -> None:
         """Registra a conclusão de um ciclo de varredura bem-sucedido."""
         now = time.time()
         self._last_scan_time = datetime.now().strftime("%d/%m %H:%M:%S")
         self._last_scan_ts = now
-        self._next_scan_ts = now + self._interval_seconds
+        if from_loop or self._next_scan_ts is None:
+            self._next_scan_ts = now + self._interval_seconds
         self._cycles_count += 1
         if summary:
             self._last_scan_summary = dict(summary)
@@ -222,14 +224,14 @@ class MonitorController:
         return res
 
     def trigger_scan_now(self) -> Dict[str, Any]:
-        """Executa uma varredura imediata sob demanda no 99Freelas (Card 8.1)."""
-        if not self._manual_scan_lock.acquire(blocking=False):
+        """Executa uma varredura imediata sob demanda no 99Freelas sem colidir com o loop automático (Card 8.1 & 16.5)."""
+        if not self._scan_lock.acquire(blocking=False):
             return {"success": False, "message": "Já existe uma varredura em andamento."}
         self._scan_in_progress = True
         try:
             self.add_log("⚡ Varredura imediata solicitada pelo Painel Web...")
             monitor_instance = self._create_monitor(self._interval_seconds)
-            summary = asyncio.run(monitor_instance.run_single_scan(cycle_label="Busca Manual"))
+            summary = asyncio.run(monitor_instance.run_single_scan(cycle_label="Busca Manual", from_loop=False))
             return {
                 "success": True,
                 "message": (
@@ -244,7 +246,7 @@ class MonitorController:
             return {"success": False, "message": f"Erro ao varrer 99Freelas: {e}"}
         finally:
             self._scan_in_progress = False
-            self._manual_scan_lock.release()
+            self._scan_lock.release()
 
     def trigger_quick_search(self, query: str, max_pages: int = 1) -> Dict[str, Any]:
         """Dispara uma busca sob demanda no 99Freelas por termo (Card 11.2)."""

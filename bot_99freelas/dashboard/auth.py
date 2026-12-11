@@ -87,6 +87,36 @@ def is_request_authenticated(headers) -> bool:
     return False
 
 
+def extract_client_ip(headers, fallback_ip: str = "127.0.0.1") -> str:
+    """Extrai o IP real do cliente respeitando proxies reversos (Cloudflare, Caddy, Render)."""
+    if headers:
+        cf_ip = (headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            first_hop = xff.split(",")[0].strip()
+            if first_hop:
+                return first_hop
+        real_ip = (headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+    return fallback_ip or "127.0.0.1"
+
+
+def is_https_request(headers) -> bool:
+    """Detecta se a requisição chegou via HTTPS (direto ou atrás de proxy reverso)."""
+    if not headers:
+        return False
+    proto = (headers.get("X-Forwarded-Proto") or "").strip().lower()
+    if proto == "https":
+        return True
+    ssl_hdr = (headers.get("X-Forwarded-Ssl") or "").strip().lower()
+    if ssl_hdr == "on":
+        return True
+    return False
+
+
 def check_rate_limit(client_ip: str) -> Tuple[bool, int]:
     """Verifica se o IP está temporariamente bloqueado por tentativas consecutivas de login."""
     now = time.time()

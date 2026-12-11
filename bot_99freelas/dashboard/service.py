@@ -11,7 +11,13 @@ class DashboardService:
 
     def calculate_metrics(self) -> DashboardMetrics:
         proposals = db._data.get("proposals", [])
-        total_proposals = len(proposals)
+
+        # Conta apenas propostas efetivamente enviadas (exclui rascunhos/pendentes e descartadas) - Card 16.3
+        sent_props = [
+            p for p in proposals
+            if p.get("status") in ("sent", "accepted", "completed", "canceled")
+        ]
+        sent_count = len(sent_props)
 
         # Propostas aceitas/concluídas
         accepted_props = [p for p in proposals if p.get("status") in ("accepted", "completed")]
@@ -24,8 +30,8 @@ class DashboardService:
         pipeline_props = [p for p in proposals if p.get("status") in ("pending_approval", "sent")]
         pipeline_value = sum(float(p.get("price", 0.0)) for p in pipeline_props)
 
-        # Taxa de conversão
-        conversion_rate = round((accepted_count / total_proposals * 100), 1) if total_proposals > 0 else 0.0
+        # Taxa de conversão real sobre propostas enviadas
+        conversion_rate = round((accepted_count / sent_count * 100), 1) if sent_count > 0 else 0.0
 
         used_today = db.get_today_connections_used()
         max_today = db.get_max_connections_per_day()
@@ -38,7 +44,7 @@ class DashboardService:
         approval_rate = round((projects_approved / projects_seen * 100), 1) if projects_seen > 0 else 0.0
 
         return DashboardMetrics(
-            proposals_sent_count=total_proposals,
+            proposals_sent_count=sent_count,
             accepted_projects_count=accepted_count,
             conversion_rate_percent=conversion_rate,
             total_revenue_earned=round(total_revenue, 2),

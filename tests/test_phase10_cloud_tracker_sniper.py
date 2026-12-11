@@ -214,6 +214,7 @@ class TestCard104TrackerAndTelegramPrice(unittest.TestCase):
         }
         accepted_item = {**parsed[0], "status_label": "Aceita"}
         with patch.object(tracker, "fetch_my_proposals", return_value=[accepted_item]), \
+             patch("bot_99freelas.notifier.telegram.TelegramNotifier.enabled", new_callable=lambda: property(lambda self: True)), \
              patch("bot_99freelas.notifier.telegram.telegram_notifier.send_message_sync", return_value=True) as mock_tg:
             res = tracker.sync_and_notify()
 
@@ -428,7 +429,7 @@ class TestCard105FreshnessSniperAndTelegramFilters(unittest.TestCase):
 
             fake_ai_prop = (
                 "Oi Ana, tudo bem? Vi que você precisa de um script Python com FastAPI e automação urgente em 2 dias.\n\n"
-                "Consigo estruturar a API e a rotina de automação com testes e logs claros, entregando em 2 dias úteis por R$ 420,00 com 7 dias de suporte.\n\n"
+                "Consigo estruturar a API e a rotina de automação com testes e logs claros, entregando em 2 dias úteis com 7 dias de suporte.\n\n"
                 "Posso te mandar um esboço rápido do fluxo ainda hoje — você já tem o ambiente ou prefere alinhar os acessos aqui?"
             )
             with patch("bot_99freelas.intelligence.gemini.gemini_service.is_configured", return_value=True), \

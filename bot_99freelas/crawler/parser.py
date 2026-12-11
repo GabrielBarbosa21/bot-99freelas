@@ -321,12 +321,13 @@ class FreelasParser:
 
     @classmethod
     def fetch_and_enrich_project(cls, project: Project, cookie_header: str = "") -> Tuple[Project, Dict[str, Any]]:
-        """Busca a página de detalhes do projeto no 99Freelas e enriquece o objeto Project (Card 10.2)."""
+        """Busca a página de detalhes do projeto no 99Freelas e enriquece o objeto Project (Card 10.2 & 16.4)."""
         if not project.url or not project.url.startswith("http"):
             return project, {}
+        from bot_99freelas.crawler.session import session_manager
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept-Language": "pt-BR,pt;q=0.9",
+            **session_manager.DEFAULT_HEADERS,
+            "Referer": "https://www.99freelas.com.br/projects",
         }
         if cookie_header:
             headers["Cookie"] = cookie_header
@@ -348,8 +349,14 @@ class FreelasParser:
                 updates["budget_min"] = details["budget_min"]
             if details.get("budget_max") is not None:
                 updates["budget_max"] = details["budget_max"]
+            if details.get("published_at") is not None and project.published_at is None:
+                updates["published_at"] = details["published_at"]
+            if details.get("is_exclusive") and not project.is_exclusive:
+                updates["is_exclusive"] = True
 
             client_updates: Dict[str, Any] = {}
+            if details.get("client_name") and (not project.client.name or project.client.name == "Cliente"):
+                client_updates["name"] = details["client_name"]
             if details.get("client_projects_published") is not None:
                 client_updates["projects_published"] = details["client_projects_published"]
             if details.get("client_projects_awarded") is not None:

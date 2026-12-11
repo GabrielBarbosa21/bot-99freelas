@@ -31,6 +31,7 @@ class ChatMonitor:
         self.client = freelas_chat_client
         self.processed_message_ids = set(db._data.get("seen_chat_message_ids", []))
         self.last_conversation: Optional[Dict[str, Any]] = None
+        self._recent_fetched_history: Dict[str, List[Dict[str, Any]]] = {}
 
     def _persist_seen_id(self, message_id: str) -> None:
         self.processed_message_ids.add(str(message_id))
@@ -153,7 +154,9 @@ class ChatMonitor:
         history: Optional[List[ChatMessage]] = None,
         style_hint: str = "",
     ) -> Tuple[str, bool]:
-        """Gera resposta consultiva usando Gemini AI com fallback seguro para o ChatResponder."""
+        """Gera resposta consultiva usando Gemini AI com fallback seguro para o ChatResponder (sem chamada dupla)."""
+        from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
+
         analysis = self.classifier.classify(message.text)
         try:
             from bot_99freelas.intelligence.gemini import gemini_service
@@ -171,11 +174,26 @@ class ChatMonitor:
                     msg_for_ai = message.model_copy(update={"text": f"{message.text}\n[Instrução de estilo: {style_hint}]"})
                 ai_reply = gemini_service.answer_client_message(msg_for_ai, project=proj_obj, history=history)
                 if ai_reply and len(ai_reply.strip()) >= 15:
-                    return ai_reply.strip(), True
+                    return strip_markdown_for_99freelas(ai_reply.strip()), True
         except Exception as e:
             logger.debug(f"Fallback para responder heurístico no chat: {e}")
 
-        return self.responder.generate_reply(analysis, message), False
+        # Busca preço real da proposta associada à conversa para não citar R$ 280 fixo no fallback (Card 16.4)
+        cid = str(message.conversation_id or message.project_id or "")
+        conv_meta = dict(db._data.get("chat_conversations", {}).get(cid) or {})
+        if not conv_meta.get("project_title") and message.project_title:
+            conv_meta["project_title"] = message.project_title
+        if not conv_meta.get("conversation_id") and cid:
+            conv_meta["conversation_id"] = cid
+        real_price, _ = self._find_proposal_meta_for_conv(conv_meta)
+        fallback_price = float(real_price) if (real_price and real_price > 0) else 280.0
+        return self.responder.generate_reply(
+            analysis,
+            message,
+            original_price=fallback_price,
+            history=history,
+            use_ai=False,
+        ), False
 
     async def fetch_incoming_messages(self) -> List[ChatMessage]:
         """Consulta conversas reais no 99Freelas e retorna novas mensagens de clientes ainda não processadas."""
@@ -223,6 +241,8 @@ class ChatMonitor:
             extra_seen_ids: List[str] = []
             try:
                 hist_raw = self.client.get_conversation_messages(conv_id, limit=15)
+                if hist_raw:
+                    self._recent_fetched_history[str(conv_id)] = hist_raw
                 combined, block_ids = self._extract_latest_client_turn(hist_raw)
                 if combined:
                     full_text = combined
@@ -269,9 +289,9 @@ class ChatMonitor:
         conv_id = message.conversation_id or message.project_id
         if conv_id and str(conv_id).isdigit():
             try:
-                raw_h = self._sort_messages_chronologically(
-                    self.client.get_conversation_messages(str(conv_id), limit=12)
-                )
+                cached_raw = self._recent_fetched_history.pop(str(conv_id), None)
+                raw_source = cached_raw if cached_raw is not None else self.client.get_conversation_messages(str(conv_id), limit=12)
+                raw_h = self._sort_messages_chronologically(raw_source)
                 for h in raw_h:
                     hist_for_ai.append(ChatMessage(
                         id=h.get("id") or "h",
@@ -442,7 +462,8 @@ class ChatMonitor:
         # Envio real pela API oficial quando houver ID numérico de conversa do 99Freelas
         if target_conv.isdigit():
             ok, msg = self.client.send_message(target_conv, reply_text.strip())
-            if ok:
+            is_simulated = "[DRY-RUN]" in str(msg)
+            if ok and not is_simulated:
                 self._save_conversation_state(target_conv, {
                     "last_reply_sent": reply_text.strip(),
                     "last_text": reply_text.strip(),
@@ -628,7 +649,7 @@ class ChatMonitor:
                 return False, gen_txt
             body = gen_txt
         ok, msg = self.send_reply_to_freelas(body, conversation_id=cid)
-        if ok:
+        if ok and "[DRY-RUN]" not in str(msg):
             self._save_conversation_state(cid, {
                 "last_followup_sent_at": datetime.now().isoformat(),
                 "followup_draft": "",

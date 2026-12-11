@@ -2,6 +2,7 @@
 Compatível com execução direta no terminal e disparo remoto via Painel Web.
 """
 
+import os
 import sys
 import json
 import time
@@ -18,8 +19,9 @@ from bot_99freelas.crawler.session import COOKIES_FILE, session_manager
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("BrowserLogin")
 
-# Caminho preferencial do Python 3.13 com Playwright instalado
-PYTHON313_EXE = Path(r"C:\Users\Gabriel\AppData\Local\Programs\Python\Python313\python.exe")
+# Caminho preferencial portátil do Python 3.13 com Playwright instalado no Windows
+_local_app_data = os.getenv("LOCALAPPDATA") or ""
+PYTHON313_EXE = Path(_local_app_data) / "Programs" / "Python" / "Python313" / "python.exe" if _local_app_data else Path("")
 
 
 def run_browser_login(
@@ -201,7 +203,7 @@ def run_browser_login(
 
                 has_auth_cookie = any(
                     k in freelas_cookies
-                    for k in ["PHPSESSID", "remember_me", "user_session", "session", "user_id", "kmlicn", "kmlicin"]
+                    for k in ["JSESSIONID", "PHPSESSID", "remember_me", "user_session", "session", "user_id", "kmlicn", "kmlicin", "sgcn"]
                 ) or len(freelas_cookies) >= 3
 
                 # Gatilho de sucesso: automático OU confirmação solicitada
@@ -213,7 +215,7 @@ def run_browser_login(
                     session_manager.save_cookies(freelas_cookies)
                     emit("\n" + "=" * 65)
                     emit(" ✅ AUTENTICAÇÃO CONCLUÍDA COM SUCESSO!")
-                    emit(f" 💾 {len(freelas_cookies)} cookies e tokens salvos em: session_cookies.json")
+                    emit(f" 💾 {len(freelas_cookies)} cookies e tokens salvos em: {session_manager.cookies_path}")
                     emit(" 🚀 O bot agora está 100% autorizado a operar em sua conta!")
                     emit("=" * 65 + "\n")
                     time.sleep(2)

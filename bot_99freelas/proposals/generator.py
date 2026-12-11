@@ -148,7 +148,7 @@ class ProposalGenerator:
                         if not is_proposal_text_complete(cleaned_ai, min_chars=60):
                             break
                         consistent, issue = check_proposal_consistency(cleaned_ai, estimate.delivery_days)
-                        if consistent or attempt == 1:
+                        if consistent:
                             return GeneratedProposal(
                                 text=cleaned_ai,
                                 price=estimate.suggested_price,
@@ -158,6 +158,9 @@ class ProposalGenerator:
                                 context=ctx,
                                 used_gemini=True,
                             )
+                        if attempt == 1:
+                            # Mesmo após retry continuou inconsistente (prazo divergente ou R$ no corpo) -> cai no fallback consistente
+                            break
                         # Tenta 1 correção rápida instruindo explicitamente a remover divergência
                         correction = (
                             f"CORREÇÃO OBRIGATÓRIA ({issue}): "
@@ -185,11 +188,11 @@ class ProposalGenerator:
             "Se fizer sentido pra você, me chama aqui pelo chat do 99Freelas — você já tem os acessos/ambiente prontos ou prefere que a gente alinhe isso rapidinho antes de começar?"
         )
 
-        # Montagem do texto final (curto, humano e em texto puro)
+        # Montagem do texto final (curto, humano, em texto puro e sem R$ no corpo para alinhar ao cabeçalho do 99Freelas)
         body = (
             f"{greeting} Tudo bem?\n\n"
             f"{approach}\n\n"
-            f"Investimento: R$ {estimate.suggested_price:.2f} com entrega em até {estimate.delivery_days} dia(s) úteis. "
+            f"Investimento conforme proposta acima, com entrega em até {estimate.delivery_days} dia(s) úteis. "
             f"Garantia de 7 dias de suporte pós-entrega pra qualquer ajuste no que foi combinado (se depois surgir alguma função extra, a gente combina à parte sem problema).\n\n"
             f"{cta}\n\n"
             f"Abraço!"

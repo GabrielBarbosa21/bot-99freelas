@@ -16,29 +16,40 @@ if TYPE_CHECKING:
 logger = logging.getLogger("GeminiAI")
 
 
-CONFIG_AI_FILE = BASE_DIR / "data" / "gemini_config.json"
+CONFIG_AI_FILE = settings.get_data_dir() / "gemini_config.json"
+
+DEPRECATED_MODELS = {"gemini-3.5-flash-lite"}
 
 
 class GeminiService:
-    """Serviço de inteligência artificial com modelos Google Gemini (Gemini 3.5 Flash Lite / 3.6 Flash)."""
+    """Serviço de inteligência artificial com modelos Google Gemini (Gemini 2.5 Flash Lite / Flash)."""
 
     FALLBACK_MODELS = [
         ("v1beta", "gemini-2.5-flash-lite"),
         ("v1beta", "gemini-2.5-flash"),
         ("v1beta", "gemini-flash-lite-latest"),
         ("v1beta", "gemini-2.0-flash"),
-        ("v1beta", "gemini-3.5-flash-lite"),
     ]
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+        self.model: str = ""
+        self.api_version: str = "v1beta"
+        self.last_error: str = ""
+
         if api_key is not None:
             self._api_key = api_key
         else:
             self._api_key = os.getenv("GEMINI_API_KEY") or settings.GEMINI_API_KEY or ""
             self._load_persisted_config()
-        self.model = model or os.getenv("GEMINI_MODEL") or settings.GEMINI_MODEL or "gemini-3.5-flash-lite"
-        self.api_version: str = "v1beta"
-        self.last_error: str = ""
+
+        if model:
+            self.model = model
+        elif not self.model or self.model in DEPRECATED_MODELS:
+            env_model = (os.getenv("GEMINI_MODEL") or settings.GEMINI_MODEL or "").strip()
+            if env_model and env_model not in DEPRECATED_MODELS:
+                self.model = env_model
+            else:
+                self.model = "gemini-2.5-flash-lite"
 
     def _load_persisted_config(self) -> None:
         """Carrega configuração de IA salva em disco se existir."""
@@ -62,9 +73,9 @@ class GeminiService:
 
     def get_api_key(self) -> str:
         """Retorna a chave da API corrente."""
-        if self._api_key is not None and self._api_key != "":
+        if self._api_key is not None:
             return self._api_key
-        return self._api_key if self._api_key == "" else (os.getenv("GEMINI_API_KEY") or settings.GEMINI_API_KEY or "")
+        return os.getenv("GEMINI_API_KEY") or settings.GEMINI_API_KEY or ""
 
     def auto_discover_model(self, api_key: str) -> Optional[str]:
         """Consulta o Google ListModels para descobrir os modelos suportados por esta chave."""
@@ -428,6 +439,12 @@ class GeminiService:
         chosen_guide = style_guides.get(style, style_guides["equilibrada"])
         client_name = project.client.name if project.client.name and project.client.name != "Cliente" else ""
         profile_block = self._get_profile_prompt_block()
+        try:
+            from bot_99freelas.storage.db import db
+            portfolio_url = (db.get_freelancer_profile().get("portfolio_url") or "").strip()
+        except Exception:
+            portfolio_url = ""
+        portfolio_hint = f" (ex.: {portfolio_url})" if portfolio_url else ""
 
         system_prompt = (
             "Você é o próprio desenvolvedor freelancer escrevendo uma mensagem curta, real e humana para um cliente no 99Freelas.\n"
@@ -438,7 +455,7 @@ class GeminiService:
             "Regras obrigatórias de alta resposta:\n"
             "1. Abertura natural e cirúrgica: cumprimente pelo nome se houver (ex.: 'Oi Carlos, tudo bem?' ou 'Olá, tudo bem?') e cite 1 detalhe técnico/operacional específico do anúncio logo na 1ª frase, provando que você leu de verdade.\n"
             "2. PROIBIDO clichês de IA/robô: NUNCA escreva 'Li atentamente sua descrição', 'Fiquei muito interessado', 'É com grande satisfação', 'solução robusta e escalável', 'excelência', 'alinhamento inicial', 'homologação', 'fico à inteira disposição', 'conte comigo para transformar'.\n"
-            "3. Solução + prova real em 2 frases: explique de forma prática como você resolve o principal risco do projeto. Quando o projeto envolver Web/React/Frontend/IA/Automação/QA, inclua naturalmente 1 link real do seu portfólio acima (ex.: https://gabriel-repositorio-iota.vercel.app) como prova rápida.\n"
+            f"3. Solução + prova real em 2 frases: explique de forma prática como você resolve o principal risco do projeto. Quando o projeto envolver Web/React/Frontend/IA/Automação/QA, inclua naturalmente 1 link real do seu portfólio acima{portfolio_hint} como prova rápida.\n"
             f"4. CONSISTÊNCIA ABSOLUTA DE PREÇO E PRAZO (CRÍTICO):\n"
             f"   - NÃO escreva valores em R$ no corpo do texto! O 99Freelas já exibe o valor final com a taxa da plataforma no cabeçalho da proposta; repetir o valor líquido no texto cria divergência visual e quebra a confiança do cliente.\n"
             f"   - Se citar o prazo de entrega, use EXATAMENTE '{delivery_days} dia(s) úteis' (igual ao campo do formulário). NUNCA invente ou chute outro número de dias para entrega.\n"

@@ -28,6 +28,15 @@ class TestWhatsAppHTTPWebhook(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
+    def setUp(self):
+        self._orig_wa = dict(db._data.get("whatsapp_config", {}))
+        db._data["whatsapp_config"] = {}
+        whatsapp_service._load_config()
+
+    def tearDown(self):
+        db._data["whatsapp_config"] = self._orig_wa
+        whatsapp_service._load_config()
+
     def test_webhook_public_evolution_format(self):
         """Valida que o webhook público recebe evento de mensagem do WhatsApp e não é bloqueado por autenticação."""
         payload = {
