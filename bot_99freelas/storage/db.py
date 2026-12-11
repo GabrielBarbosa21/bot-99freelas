@@ -142,8 +142,14 @@ class Database:
         enriched: bool = False,
         published_at: Optional[str] = None,
         is_exclusive: bool = False,
+        client_projects_published: Optional[int] = None,
+        client_projects_awarded: Optional[int] = None,
+        client_rating: Optional[float] = None,
+        client_reviews_count: Optional[int] = None,
     ) -> None:
         """Salva ou atualiza informações detalhadas do projeto no histórico."""
+        from bot_99freelas.models.project import compute_client_quality_badge
+
         with self._lock:
             projects = self._data.setdefault("projects", {})
             existing = projects.get(project_id, {})
@@ -151,6 +157,20 @@ class Database:
             final_desc = description or existing.get("description", "")
             if status == "rejected" and len(final_desc) > 500:
                 final_desc = final_desc[:500].rstrip() + "..."
+
+            c_pub = int(client_projects_published) if client_projects_published is not None else int(existing.get("client_projects_published") or 0)
+            c_awd = int(client_projects_awarded) if client_projects_awarded is not None else int(existing.get("client_projects_awarded") or 0)
+            c_rating = float(client_rating) if client_rating is not None else existing.get("client_rating")
+            c_revs = int(client_reviews_count) if client_reviews_count is not None else int(existing.get("client_reviews_count") or 0)
+            c_last_seen = client_last_seen or existing.get("client_last_seen", "")
+            c_quality = compute_client_quality_badge(
+                projects_published=c_pub,
+                projects_awarded=c_awd,
+                rating=c_rating,
+                last_seen=c_last_seen,
+                reviews_count=c_revs,
+            )
+
             projects[project_id] = {
                 "id": project_id,
                 "url": url,
@@ -159,7 +179,13 @@ class Database:
                 "category": category or existing.get("category", ""),
                 "subcategory": subcategory or existing.get("subcategory", ""),
                 "experience_level": experience_level or existing.get("experience_level", ""),
-                "client_last_seen": client_last_seen or existing.get("client_last_seen", ""),
+                "client_last_seen": c_last_seen,
+                "client_projects_published": c_pub,
+                "client_projects_awarded": c_awd,
+                "client_hiring_rate": c_quality["hiring_rate"],
+                "client_rating": c_rating,
+                "client_reviews_count": c_revs,
+                "client_quality": c_quality,
                 "skills_required": skills_required if skills_required is not None else existing.get("skills_required", []),
                 "enriched": bool(enriched or existing.get("enriched", False)),
                 "published_at": published_at or existing.get("published_at"),
@@ -214,13 +240,32 @@ class Database:
             return {str(k): dict(v) for k, v in self._data.get("projects", {}).items()}
 
     def update_project(self, project_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Atualiza campos específicos de um projeto já salvo."""
+        """Atualiza campos específicos de um projeto já salvo (recalculando selo do cliente se necessário)."""
+        from bot_99freelas.models.project import compute_client_quality_badge
+
         with self._lock:
             projects = self._data.get("projects", {})
             proj = projects.get(str(project_id))
             if not proj:
                 return None
             proj.update(updates)
+            client_keys = {
+                "client_projects_published",
+                "client_projects_awarded",
+                "client_rating",
+                "client_reviews_count",
+                "client_last_seen",
+            }
+            if client_keys.intersection(updates.keys()):
+                cq = compute_client_quality_badge(
+                    projects_published=int(proj.get("client_projects_published") or 0),
+                    projects_awarded=int(proj.get("client_projects_awarded") or 0),
+                    rating=proj.get("client_rating"),
+                    last_seen=proj.get("client_last_seen"),
+                    reviews_count=int(proj.get("client_reviews_count") or 0),
+                )
+                proj["client_hiring_rate"] = cq["hiring_rate"]
+                proj["client_quality"] = cq
             proj["updated_at"] = datetime.now().isoformat()
             self._save()
             return dict(proj)
@@ -271,6 +316,10 @@ class Database:
             skills_required=list(pinfo.get("skills_required") or []),
             client=ClientProfile(
                 name=pinfo.get("client_name") or "Cliente",
+                projects_published=int(pinfo.get("client_projects_published") or 0),
+                projects_awarded=int(pinfo.get("client_projects_awarded") or 0),
+                rating=pinfo.get("client_rating"),
+                reviews_count=int(pinfo.get("client_reviews_count") or 0),
                 last_seen=pinfo.get("client_last_seen") or None,
             ),
         )
@@ -400,6 +449,22 @@ class Database:
         item["subcategory"] = proj.get("subcategory", "")
         item["experience_level"] = proj.get("experience_level", "")
         item["client_last_seen"] = proj.get("client_last_seen", "")
+        item["client_projects_published"] = int(proj.get("client_projects_published") or 0)
+        item["client_projects_awarded"] = int(proj.get("client_projects_awarded") or 0)
+        item["client_hiring_rate"] = float(proj.get("client_hiring_rate") or 0.0)
+        item["client_rating"] = proj.get("client_rating")
+        item["client_reviews_count"] = int(proj.get("client_reviews_count") or 0)
+        if proj.get("client_quality"):
+            item["client_quality"] = proj.get("client_quality")
+        else:
+            from bot_99freelas.models.project import compute_client_quality_badge
+            item["client_quality"] = compute_client_quality_badge(
+                projects_published=item["client_projects_published"],
+                projects_awarded=item["client_projects_awarded"],
+                rating=item["client_rating"],
+                last_seen=item["client_last_seen"],
+                reviews_count=item["client_reviews_count"],
+            )
         item["enriched"] = bool(proj.get("enriched", False))
         item["published_at"] = proj.get("published_at")
         item["is_exclusive"] = bool(proj.get("is_exclusive", False))
@@ -822,6 +887,83 @@ class Database:
 
             self._save()
             return True, f"Proposta #{prop_id} descartada sem gasto de conexão."
+
+    def update_proposal_rejection_reason(self, prop_id: int, reason: str) -> Tuple[bool, str]:
+        """Atualiza o motivo de descarte de uma proposta (alimenta o aprendizado few-shot do Gemini - Card 14.3)."""
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            return False, "Motivo de descarte vazio."
+        with self._lock:
+            for p in self._data.get("proposals", []):
+                if p.get("id") == prop_id:
+                    p["rejection_reason"] = clean_reason
+                    p["status"] = "rejected"
+                    p.setdefault("rejected_at", datetime.now().isoformat())
+                    self._save()
+                    return True, f"Motivo registrado para Proposta #{prop_id}: {clean_reason}"
+            return False, f"Proposta #{prop_id} não encontrada."
+
+    def get_learning_examples(self, max_approved: int = 5, max_rejected: int = 5) -> Dict[str, List[Dict[str, Any]]]:
+        """Coleta os últimos projetos aprovados/enviados e descartados manualmente para few-shot no Gemini (Card 14.3)."""
+        with self._lock:
+            projects = self._data.get("projects", {})
+            proposals = list(self._data.get("proposals", []))
+
+            approved_examples: List[Dict[str, Any]] = []
+            rejected_examples: List[Dict[str, Any]] = []
+            seen_app_pids = set()
+            seen_rej_pids = set()
+
+            for prop in reversed(proposals):
+                pid = str(prop.get("project_id") or "")
+                proj = projects.get(pid, {})
+                title = (proj.get("title") or "").strip()
+                if not title:
+                    continue
+
+                st = str(prop.get("status") or "").lower()
+                if st in ("sent", "accepted", "completed") and len(approved_examples) < max_approved:
+                    if pid in seen_app_pids:
+                        continue
+                    seen_app_pids.add(pid)
+                    approved_examples.append({
+                        "project_id": pid,
+                        "title": title,
+                        "category": proj.get("category") or "",
+                        "budget_min": proj.get("budget_min"),
+                        "budget_max": proj.get("budget_max"),
+                        "price": prop.get("price"),
+                        "proposals_count": int(proj.get("proposals_count") or 0),
+                        "matched_tags": list(proj.get("matched_tags") or [])[:5],
+                        "score": proj.get("score"),
+                    })
+                elif st == "rejected" and len(rejected_examples) < max_rejected:
+                    reason = str(prop.get("rejection_reason") or "").strip()
+                    # Ignora limpezas automáticas por saturação de concorrência — foca em descartes manuais reais
+                    if reason.lower().startswith("concorrência saturada"):
+                        continue
+                    if pid in seen_rej_pids:
+                        continue
+                    seen_rej_pids.add(pid)
+                    rejected_examples.append({
+                        "project_id": pid,
+                        "title": title,
+                        "category": proj.get("category") or "",
+                        "budget_min": proj.get("budget_min"),
+                        "budget_max": proj.get("budget_max"),
+                        "price": prop.get("price"),
+                        "proposals_count": int(proj.get("proposals_count") or 0),
+                        "matched_tags": list(proj.get("matched_tags") or [])[:5],
+                        "rejection_reason": reason or "Descartado manualmente pelo freelancer",
+                    })
+
+                if len(approved_examples) >= max_approved and len(rejected_examples) >= max_rejected:
+                    break
+
+            return {
+                "approved": approved_examples,
+                "rejected": rejected_examples,
+            }
 
     def get_hourly_metrics(self) -> Dict[str, Any]:
         """Calcula métricas das últimas horas e consolida estatísticas para o relatório executivo (Card 6.6)."""

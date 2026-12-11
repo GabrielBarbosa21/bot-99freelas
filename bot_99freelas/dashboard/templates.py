@@ -1916,6 +1916,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                             </div>
                             <div class="text-[11px] text-slate-400 flex items-center flex-wrap gap-x-3 gap-y-1">
                                 <span>Cliente: <strong>${escapeHtml(p.client_name || 'Cliente')}</strong></span>
+                                ${formatClientQualityBadge(p)}
                                 <span>•</span>
                                 <span>Orçamento: <strong>${formatBudget(p)}</strong></span>
                                 <span>•</span>
@@ -2365,6 +2366,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
                                 <div class="font-medium text-slate-100 group-hover:text-indigo-300 transition line-clamp-1">${escapeHtml(p.title)}</div>
                                 <div class="text-[11px] text-slate-500 flex items-center flex-wrap gap-1.5 mt-0.5">
                                     <span>👤 ${escapeHtml(p.client_name || 'Cliente')}</span>
+                                    ${formatClientQualityBadge(p)}
                                     ${p.is_exclusive ? '<span class="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] px-1.5 py-0.2 rounded font-semibold">⭐ Exclusivo Pro</span>' : ''}
                                     ${formatFreshness(p.published_at)}
                                     ${tagsHtml}
@@ -2456,13 +2458,76 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
             applyFeedFilters();
         }
 
+        function formatClientQualityBadge(p) {
+            if (!p) return '';
+            const cq = p.client_quality || {};
+            const pub = Number(cq.projects_published ?? p.client_projects_published ?? 0);
+            const awd = Number(cq.projects_awarded ?? p.client_projects_awarded ?? 0);
+            const rate = Number(cq.hiring_rate ?? p.client_hiring_rate ?? (pub > 0 ? Math.round((awd / pub) * 100) : 0));
+            const rating = cq.rating ?? p.client_rating;
+            const lastSeen = String(cq.last_seen || p.client_last_seen || '').trim();
+            let tier = cq.tier || '';
+            let label = cq.label || '';
+
+            if (!tier) {
+                const onlineRecent = /agora|online|minuto|hoje|1\\s*hora|2\\s*hora|1h|2h/i.test(lastSeen);
+                if (pub >= 3 && rate < 20) {
+                    tier = 'risco';
+                    label = `⚠️ Baixa contratação (${Math.round(rate)}%)`;
+                } else if (pub >= 2 && awd === 0) {
+                    tier = 'alerta';
+                    label = `🟡 ${pub} pub. / 0 pagos`;
+                } else if ((pub >= 3 && rate >= 50) || awd >= 3) {
+                    tier = 'ouro';
+                    label = `💎 Bom pagador (${Math.round(rate)}%)`;
+                } else if (awd >= 1 && rate >= 20) {
+                    tier = 'confiavel';
+                    label = `✅ Contrata (${Math.round(rate)}%)`;
+                } else if (onlineRecent) {
+                    tier = 'ativo';
+                    label = '🟢 Online recente';
+                } else {
+                    tier = 'novo';
+                    label = '🆕 Cliente novo';
+                }
+            }
+
+            const styles = {
+                ouro: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+                confiavel: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+                ativo: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+                alerta: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                risco: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+                novo: 'bg-slate-800/80 text-slate-400 border-slate-700/70',
+            };
+            const cls = styles[tier] || styles.novo;
+            const tipParts = [];
+            if (pub > 0) tipParts.push(`${awd}/${pub} projetos pagos (${Math.round(rate)}%)`);
+            if (rating) tipParts.push(`Avaliação ${Number(rating).toFixed(1)}/5`);
+            if (lastSeen) tipParts.push(`Último acesso: ${lastSeen}`);
+            const tip = tipParts.length ? ` title="${escapeHtml(tipParts.join(' • '))}"` : '';
+
+            const extra = [];
+            if (rating && Number(rating) > 0) {
+                extra.push(`<span class="text-[10px] text-amber-300">⭐ ${Number(rating).toFixed(1)}</span>`);
+            }
+            if (lastSeen && tier !== 'ativo') {
+                const isRec = /agora|online|minuto|hoje|1\\s*hora|2\\s*hora|1h|2h/i.test(lastSeen);
+                if (isRec) {
+                    extra.push(`<span class="text-[10px] text-emerald-300" title="Último acesso do cliente">🟢 ${escapeHtml(lastSeen)}</span>`);
+                }
+            }
+            return `<span class="${cls} border text-[10px] px-1.5 py-0.2 rounded font-medium"${tip}>${escapeHtml(label)}</span>${extra.length ? ' ' + extra.join(' ') : ''}`;
+        }
+
         function openProjectModal(projectId) {
             const p = allProjects.find(item => String(item.id) === String(projectId));
             if (!p) return;
             currentDetailProjectId = String(p.id);
 
             document.getElementById('detail-proj-title').textContent = p.title || 'Projeto 99Freelas';
-            document.getElementById('detail-proj-meta').textContent = `Cliente: ${p.client_name || 'Cliente'} • Concorrência: ${p.proposals_count || 0} propostas • Orçamento: ${formatBudget(p)}`;
+            const cqSummary = (p.client_quality && p.client_quality.summary) ? ` • ${p.client_quality.summary}` : '';
+            document.getElementById('detail-proj-meta').textContent = `Cliente: ${p.client_name || 'Cliente'}${cqSummary} • Concorrência: ${p.proposals_count || 0} propostas • Orçamento: ${formatBudget(p)}`;
             document.getElementById('detail-proj-score').textContent = `Score ${p.score ? Number(p.score).toFixed(0) : '0'}/100`;
             document.getElementById('detail-proj-link').href = p.url || '#';
             document.getElementById('detail-proj-desc').textContent = p.description || 'Descrição completa indisponível (clique em Abrir no 99Freelas ou faça uma nova busca).';

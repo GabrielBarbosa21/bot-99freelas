@@ -273,15 +273,60 @@ class GeminiService:
             parts.append(f"Tom de Voz Preferido: {prof['tone_of_voice']}")
         return "\n".join(parts)
 
+    @staticmethod
+    def _get_few_shot_learning_block(max_approved: int = 5, max_rejected: int = 5) -> str:
+        """Monta bloco few-shot com os últimos projetos aprovados/enviados e descartados manualmente (Card 14.3)."""
+        try:
+            from bot_99freelas.storage.db import db
+            examples = db.get_learning_examples(max_approved=max_approved, max_rejected=max_rejected)
+        except Exception:
+            return ""
+
+        approved = examples.get("approved") or []
+        rejected = examples.get("rejected") or []
+        if not approved and not rejected:
+            return ""
+
+        def _fmt_budget(it: Dict[str, Any]) -> str:
+            bmin, bmax = it.get("budget_min"), it.get("budget_max")
+            if bmin and bmax and bmin != bmax:
+                return f"R$ {float(bmin):.0f}-{float(bmax):.0f}"
+            if bmin or bmax:
+                return f"R$ {float(bmin or bmax):.0f}"
+            return "A combinar"
+
+        lines = [
+            "### HISTÓRICO REAL DE DECISÕES DO FREELANCER (APRENDIZADO FEW-SHOT):",
+            "Use estas decisões reais recentes para calibrar seu critério de aprovação e score:",
+        ]
+        if approved:
+            lines.append("✅ Projetos APROVADOS/ENVIADOS recentemente pelo freelancer (priorize perfis semelhantes):")
+            for ex in approved:
+                tags = f" | Tags: {', '.join(ex['matched_tags'])}" if ex.get("matched_tags") else ""
+                lines.append(
+                    f'- "{ex["title"]}" (Orçamento: {_fmt_budget(ex)}, Concorrência: {ex.get("proposals_count", 0)} prop.{tags})'
+                )
+        if rejected:
+            lines.append("❌ Projetos DESCARTADOS manualmente pelo freelancer (reduza score/rejeite perfis semelhantes):")
+            for ex in rejected:
+                reason = ex.get("rejection_reason") or "Descartado manualmente"
+                lines.append(
+                    f'- "{ex["title"]}" (Orçamento: {_fmt_budget(ex)}, Motivo do descarte: {reason})'
+                )
+        return "\n".join(lines)
+
     def evaluate_project(self, project: Project) -> Optional[Dict[str, Any]]:
         """Avalia cirurgicamente a viabilidade, complexidade e atratividade do projeto com IA."""
         if not self.is_configured():
             return None
 
         profile_block = self._get_profile_prompt_block()
+        few_shot_block = self._get_few_shot_learning_block(max_approved=5, max_rejected=5)
+        few_shot_section = f"\n\n{few_shot_block}\n" if few_shot_block else "\n"
         system_prompt = (
             "Você é um Engenheiro de Software Sênior e Especialista em Bids Freelance no 99Freelas.\n"
-            f"Perfil real do freelancer que você representa:\n{profile_block}\n\n"
+            f"Perfil real do freelancer que você representa:\n{profile_block}"
+            f"{few_shot_section}\n"
             "Analise a solicitação do cliente com visão crítica:\n"
             "1. O projeto tem alta afinidade com as skills e cases reais do freelancer?\n"
             "2. O orçamento é compatível com a complexidade demandada?\n"
@@ -333,8 +378,9 @@ class GeminiService:
         message: Any,
         project: Optional[Project] = None,
         history: Optional[List[Any]] = None,
+        proposal_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        """Gera resposta consultiva, empática, persuasiva e com proteção de escopo (no-free-work)."""
+        """Gera resposta consultiva, empática, persuasiva e alinhada ao briefing + proposta enviada (Card 14.2)."""
         if not self.is_configured():
             return None
 
@@ -345,21 +391,41 @@ class GeminiService:
             + "Como escrever:\n"
             "1. Responda de forma curta, direta e amigável em português do Brasil natural (2 a 5 linhas no máximo — nada de textão).\n"
             "2. Vá direto ao ponto da dúvida ou comentário do cliente, mostrando segurança técnica sem jargão desnecessário.\n"
-            "3. PROIBIDO usar clichês de IA/vendedor como 'É com grande satisfação', 'Fico à inteira disposição', 'solução robusta', 'excelência', 'alinhamento estratégico'.\n"
-            "4. Proteção de escopo leve ('no-free-work'): se o cliente pedir algo extra ou teste grátis antes de fechar, seja super educado e diga que dá pra fazer sim, como uma etapa à parte ou logo após aceitar a proposta (sem soar defensivo).\n"
-            "5. Se pedir desconto, seja firme mas simpático: explique que o valor já está bem enxuto para entregar testado e com suporte, ou ofereça reduzir um item do escopo para caber no orçamento.\n"
-            "6. Feche de forma leve convidando a alinhar o próximo passo ou aceitar a proposta na plataforma para começar.\n"
-            "7. TEXTO PURO: nunca use Markdown (**, *, ###, ```)."
+            "3. CONSISTÊNCIA ABSOLUTA COM A PROPOSTA E BRIEFING: nunca contradiga o valor, o prazo ou o escopo enviados na proposta abaixo; use os detalhes reais do briefing para responder com precisão.\n"
+            "4. PROIBIDO usar clichês de IA/vendedor como 'É com grande satisfação', 'Fico à inteira disposição', 'solução robusta', 'excelência', 'alinhamento estratégico'.\n"
+            "5. Proteção de escopo leve ('no-free-work'): se o cliente pedir algo extra ou teste grátis antes de fechar, seja super educado e diga que dá pra fazer sim, como uma etapa à parte ou logo após aceitar a proposta (sem soar defensivo).\n"
+            "6. Se pedir desconto, seja firme mas simpático: explique que o valor já está bem enxuto para entregar testado e com suporte, ou ofereça reduzir um item do escopo para caber no orçamento.\n"
+            "7. Feche de forma leve convidando a alinhar o próximo passo ou aceitar a proposta na plataforma para começar.\n"
+            "8. TEXTO PURO: nunca use Markdown (**, *, ###, ```)."
         )
 
         context_lines = []
         if project:
             context_lines.append(f"Projeto Contexto: '{project.title}'")
-            context_lines.append(f"Descrição do Projeto: '{project.description}'")
+            if project.description:
+                context_lines.append(f"Briefing Completo do Projeto:\n{project.description[:1800]}")
+            if project.skills_required:
+                context_lines.append(f"Habilidades Pedidas: {', '.join(project.skills_required)}")
+            if project.budget_min or project.budget_max:
+                context_lines.append(
+                    f"Orçamento do Anúncio: R$ {project.budget_min or 0:.2f} a R$ {project.budget_max or 0:.2f}"
+                )
+
+        if isinstance(proposal_context, dict):
+            prop_meta = []
+            if proposal_context.get("price"):
+                prop_meta.append(f"Valor ofertado: R$ {float(proposal_context['price']):.2f}")
+            if proposal_context.get("delivery_days"):
+                prop_meta.append(f"Prazo ofertado: {int(proposal_context['delivery_days'])} dia(s) úteis")
+            if prop_meta:
+                context_lines.append(f"Proposta Enviada por Você: {' | '.join(prop_meta)}")
+            prop_txt = str(proposal_context.get("proposal_text") or "").strip()
+            if prop_txt:
+                context_lines.append(f"Texto da Proposta Enviada:\n{prop_txt[:1200]}")
 
         if history:
             context_lines.append("Histórico recente de mensagens:")
-            for h in history[-3:]:
+            for h in history[-6:]:
                 sender = "Você" if h.is_from_me else (h.sender_name or "Cliente")
                 context_lines.append(f"- {sender}: {h.text}")
 

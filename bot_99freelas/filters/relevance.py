@@ -5,7 +5,7 @@ import logging
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
-from bot_99freelas.models.project import Project
+from bot_99freelas.models.project import Project, is_client_recently_online
 from bot_99freelas.config import settings
 from bot_99freelas.storage.db import db
 
@@ -137,20 +137,7 @@ class ProjectFilter:
     @staticmethod
     def _is_client_recently_online(last_seen: Optional[str]) -> bool:
         """Detecta se o cliente visualizou o projeto recentemente (agora, minutos, hoje ou até 2h)."""
-        text = (last_seen or "").strip().lower()
-        if not text:
-            return False
-        if any(k in text for k in ("agora", "online", "poucos segundos", "instante", "minuto", "hoje")):
-            return True
-        m_hour = re.search(r"(\d+)\s*hora", text)
-        if m_hour:
-            try:
-                return int(m_hour.group(1)) <= 2
-            except ValueError:
-                return False
-        if "uma hora" in text or "1h" in text or "2h" in text:
-            return True
-        return False
+        return is_client_recently_online(last_seen)
 
     def pre_screen(self, project: Project, force_ai: bool = False) -> Optional[FilterResult]:
         """Pré-triagem rápida e gratuita (sem rede nem Gemini) antes do enriquecimento da página (Card 15.1)."""
@@ -274,27 +261,48 @@ class ProjectFilter:
         else:
             warnings.append("Orçamento não especificado ou a combinar.")
 
-        # 5. Histórico e Reputação do Cliente
+        # 5. Histórico e Reputação do Cliente (Card 14.1)
         client = project.client
         if client.projects_published >= 3:
-            if client.hiring_rate < self.min_client_hiring_rate and not force_ai:
-                return FilterResult(
-                    accepted=False,
-                    score=25.0,
-                    reasons=[f"Cliente publica muito mas raramente contrata (taxa: {client.hiring_rate}% < {self.min_client_hiring_rate}%)."],
-                    matched_tags=matched_stacks,
+            if client.hiring_rate < self.min_client_hiring_rate:
+                if not force_ai:
+                    return FilterResult(
+                        accepted=False,
+                        score=25.0,
+                        reasons=[f"Cliente publica muito mas raramente contrata (taxa: {client.hiring_rate}% < {self.min_client_hiring_rate}%)."],
+                        warnings=[f"⚠️ Baixa contratação: {client.projects_awarded}/{client.projects_published} projetos pagos ({client.hiring_rate}%)."],
+                        matched_tags=matched_stacks,
+                    )
+                warnings.append(
+                    f"⚠️ Cliente publica muito com baixa contratação ({client.projects_awarded}/{client.projects_published} pagos — {client.hiring_rate}%)."
+                )
+                score -= 20.0
+            elif client.hiring_rate >= 60.0:
+                score += 15.0
+                reasons.append(
+                    f"💎 Bom pagador comprovado ({client.projects_awarded}/{client.projects_published} pagos — taxa {client.hiring_rate}%): +15 pts."
                 )
             elif client.hiring_rate >= self.min_client_hiring_rate:
                 score += 10.0
                 reasons.append(f"Cliente confiável com histórico comprovado (taxa contratação: {client.hiring_rate}%).")
+        elif client.projects_published == 2 and client.projects_awarded == 0:
+            warnings.append("🟡 Cliente publicou 2 projetos e ainda não contratou (0% contratação).")
+            score -= 10.0
+        elif client.projects_published >= 1 and client.projects_awarded >= 1:
+            score += 5.0
+            reasons.append(f"✅ Cliente já contratou na plataforma ({client.projects_awarded}/{client.projects_published} pagos).")
         elif client.projects_published == 0 or client.projects_published == 1:
             warnings.append("Cliente novo na plataforma (primeiro ou segundo projeto).")
 
-        if client.rating is not None and client.rating < 3.5 and client.reviews_count >= 2:
-            warnings.append(f"Avaliação média do cliente baixa ({client.rating:.1f}/5.0).")
-            score -= 15.0
+        if client.rating is not None:
+            if client.rating < 3.5 and client.reviews_count >= 2:
+                warnings.append(f"Avaliação média do cliente baixa ({client.rating:.1f}/5.0).")
+                score -= 15.0
+            elif client.rating >= 4.7 and (client.projects_awarded >= 1 or client.reviews_count >= 2):
+                score += 5.0
+                reasons.append(f"⭐ Cliente bem avaliado ({client.rating:.1f}/5.0): +5 pts.")
 
-        # 5.5 Bônus Sniper para cliente online / ativo recentemente (Card 15.4)
+        # 5.5 Bônus Sniper para cliente online / ativo recentemente (Card 14.1 & 15.4)
         if self._is_client_recently_online(client.last_seen):
             score += 10.0
             reasons.append(f"🟢 Cliente ativo recentemente ({client.last_seen}): +10 pts de prioridade.")

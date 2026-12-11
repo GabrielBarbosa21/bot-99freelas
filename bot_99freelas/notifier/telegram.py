@@ -344,6 +344,20 @@ class TelegramNotifier:
         rows.append(nav_row)
         return {"inline_keyboard": rows}
 
+    REJECT_REASON_OPTIONS: Dict[str, str] = {
+        "fora_area": "Fora da área",
+        "orcamento_baixo": "Orçamento baixo",
+        "cliente_ruim": "Cliente ruim",
+    }
+
+    @staticmethod
+    def _format_client_quality_summary(client_quality: Optional[Dict[str, Any]]) -> str:
+        """Formata selo compacto de qualidade do cliente para mensagens no Telegram (Card 14.1)."""
+        if not isinstance(client_quality, dict):
+            return ""
+        summary = str(client_quality.get("summary") or client_quality.get("label") or "").strip()
+        return summary
+
     def format_proposal_message(
         self,
         title: str,
@@ -359,6 +373,7 @@ class TelegramNotifier:
         project_url: str = "",
         used_gemini: bool = False,
         page_label: str = "",
+        client_quality: Optional[Dict[str, Any]] = None,
     ) -> str:
         mode_tag = "🚀 LIVE" if not settings.PROPOSAL_DRY_RUN else "🧪 DRY-RUN"
         ai_tag = "✨ Gemini" if used_gemini else "📝 Proposta"
@@ -373,10 +388,13 @@ class TelegramNotifier:
 
         page_suffix = f" ({page_label})" if page_label else ""
         header = f"🔔 <b>PROPOSTA #{prop_id}{page_suffix}</b>" if prop_id else "🔔 <b>NOVA OPORTUNIDADE</b>"
+        cq_summary = self._format_client_quality_summary(client_quality)
+        cq_line = f"🕵️ <b>Qualidade do Cliente:</b> {_esc(cq_summary)}\n" if cq_summary else ""
         return (
             f"{header} • <i>{mode_tag} • {ai_tag} • ⭐ {score:.0f}/100</i>\n\n"
             f"📌 <b>{_esc(title)}</b>\n"
             f"👤 {_esc(client_name)} | 👥 {proposals_count} prop. | 💰 {budget_str}\n"
+            f"{cq_line}"
             f"💵 <b>Oferta:</b> R$ {price:.2f} ({delivery_days} dia(s))\n\n"
             f"<pre>{_esc(preview)}</pre>"
         )
@@ -407,6 +425,7 @@ class TelegramNotifier:
             score=score,
             project_url=project.url,
             used_gemini=getattr(proposal, "used_gemini", False),
+            client_quality=project.client.quality_badge,
         )
         kb = self.proposal_keyboard(prop_id, project.url)
         return await self.send_message(msg, reply_markup=kb)
@@ -430,11 +449,14 @@ class TelegramNotifier:
         preview = (proposal.text or "").strip()
         if len(preview) > 1000:
             preview = preview[:1000].rstrip() + "\n… (texto completo no painel)"
+        cq_summary = self._format_client_quality_summary(project.client.quality_badge)
+        cq_line = f"🕵️ <b>Qualidade do Cliente:</b> {_esc(cq_summary)}\n" if cq_summary else ""
         msg = (
             f"⚡ <b>PROPOSTA #{prop_id or '-'} ENVIADA AUTOMATICAMENTE!</b>\n"
             f"<i>{mode_tag} • ⭐ Score {score:.0f}/100 (≥ {min_score:.0f}%) • Conexões hoje: {used}/{max_c}</i>\n\n"
             f"📌 <b>{_esc(project.title)}</b>\n"
             f"👤 {_esc(project.client.name)} | 👥 {project.proposals_count} prop.\n"
+            f"{cq_line}"
             f"💵 <b>Oferta enviada:</b> R$ {proposal.price:.2f} ({proposal.delivery_days} dia(s))\n\n"
             f"<pre>{_esc(preview)}</pre>"
         )
@@ -670,9 +692,11 @@ class TelegramNotifier:
                 st_icon = "✅" if p.get("status") in ("approved", "proposal_sent") else "❌"
                 excl_tag = " ⭐Pro" if p.get("is_exclusive") else ""
                 short_title = (p.get("title") or "Projeto")[:44]
+                cq_badge = (p.get("client_quality") or {}).get("label", "")
+                cq_suffix = f" | {_esc(cq_badge)}" if cq_badge else ""
                 lines.append(
                     f"{idx}. {st_icon}{excl_tag} <b>{_esc(short_title)}</b>\n"
-                    f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100"
+                    f"   👥 {p.get('proposals_count', 0)} prop. | ⭐ {float(p.get('score') or 0):.0f}/100{cq_suffix}"
                 )
                 kb_rows.append([
                     {"text": f"{idx}. {st_icon} {short_title[:36]}", "callback_data": f"projview:{pid}:{page}"},
@@ -709,10 +733,13 @@ class TelegramNotifier:
             desc = desc[:600].rstrip() + "…"
         reason = (p.get("reasons") or "").split(";")[0][:120]
         url = p.get("url") or f"https://www.99freelas.com.br/project/{proj_id}"
+        cq_summary = self._format_client_quality_summary(p.get("client_quality"))
+        cq_line = f"🕵️ <b>Cliente:</b> {_esc(cq_summary)}\n" if cq_summary else ""
         text = (
             f"📌 <b>{_esc(p.get('title') or 'Projeto 99Freelas')}</b>\n"
             f"<i>{st_icon}{excl_tag} • ⭐ {float(p.get('score') or 0):.0f}/100</i>\n\n"
             f"👤 {_esc(p.get('client_name') or 'Cliente')} | 👥 {p.get('proposals_count', 0)} prop. | 💰 {budget_str}\n"
+            f"{cq_line}"
             + (f"🎯 Motivo: <i>{_esc(reason)}</i>\n\n" if reason else "\n")
             + f"{_esc(desc)}"
         )
@@ -1093,6 +1120,7 @@ class TelegramNotifier:
             score=float(p.get("score", 0.0)),
             project_url=p.get("project_url", ""),
             page_label=f"{idx + 1}/{total}" if total > 1 else "",
+            client_quality=p.get("client_quality"),
         )
         kb = self.proposal_keyboard(
             p.get("id"),
@@ -1294,7 +1322,11 @@ class TelegramNotifier:
                 skills_required=proj_obj.skills_required,
                 subcategory=details.get("subcategory", ""),
                 experience_level=details.get("experience_level", ""),
-                client_last_seen=details.get("client_last_seen", ""),
+                client_last_seen=details.get("client_last_seen", "") or (proj_obj.client.last_seen or ""),
+                client_projects_published=proj_obj.client.projects_published,
+                client_projects_awarded=proj_obj.client.projects_awarded,
+                client_rating=proj_obj.client.rating,
+                client_reviews_count=proj_obj.client.reviews_count,
                 enriched=True,
                 published_at=proj_obj.published_at.isoformat() if proj_obj.published_at else None,
                 is_exclusive=proj_obj.is_exclusive,
@@ -1337,6 +1369,7 @@ class TelegramNotifier:
                 score=ev.score,
                 project_url=proj_obj.url,
                 used_gemini=used_gem,
+                client_quality=proj_obj.client.quality_badge,
             )
             self.send_message_sync(
                 msg_prop,
@@ -1450,7 +1483,8 @@ class TelegramNotifier:
 
         if cmd in ("/descartar", "nao", "não") and len(parts) >= 2 and parts[1].isdigit():
             prop_id = int(parts[1])
-            ok, msg = db.reject_proposal(prop_id, reason="Descartado via Telegram")
+            custom_reason = " ".join(parts[2:]).strip() if len(parts) > 2 else ""
+            ok, msg = db.reject_proposal(prop_id, reason=custom_reason or "Descartado via Telegram")
             self.send_message_sync(f"{'🗑️' if ok else '❌'} {_esc(msg)}", chat_id=chat_id, force=True)
             return {"ok": True, "command": "descartar", "rejected": ok}
 
@@ -1647,25 +1681,63 @@ class TelegramNotifier:
                 self.send_message_sync(result_text, chat_id=chat_id, force=True)
             return {"ok": True, "action": "approve", "approved": ok}
 
-        # Descartar proposta
+        # Descartar proposta com opção rápida de motivo para aprendizado IA (Card 14.3)
         if data.startswith("reject:"):
             prop_id = int(data.split(":", 1)[1])
             ok, msg = db.reject_proposal(prop_id, reason="Descartado via botão Telegram")
             if cq_id:
                 self.answer_callback_query(cq_id, "Descartada sem gastar conexão.")
             rem = len(db.get_pending_proposals())
-            result_text = f"🗑️ <b>Proposta #{prop_id}</b>\n{_esc(msg)}"
-            next_kb = {
-                "inline_keyboard": [[
-                    {"text": f"📋 Próxima da Fila ({rem})", "callback_data": "fila:0"},
-                    {"text": "🏠 Menu", "callback_data": "cmd:menu"},
-                ]]
-            } if rem > 0 else self.main_menu_keyboard()
+            result_text = (
+                f"🗑️ <b>Proposta #{prop_id}</b>\n{_esc(msg)}\n\n"
+                f"<i>🧠 Opcional — informe o motivo para calibrar a IA Gemini:</i>"
+            )
+            reason_row = [
+                {"text": "🎯 Fora da área", "callback_data": f"reject_reason:{prop_id}:fora_area"},
+                {"text": "💸 Orçamento baixo", "callback_data": f"reject_reason:{prop_id}:orcamento_baixo"},
+                {"text": "🚩 Cliente ruim", "callback_data": f"reject_reason:{prop_id}:cliente_ruim"},
+            ]
+            nav_row = [
+                {"text": f"📋 Próxima da Fila ({rem})", "callback_data": "fila:0"},
+                {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+            ] if rem > 0 else [
+                {"text": "📡 Feed Recente", "callback_data": "cmd:feed"},
+                {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+            ]
+            next_kb = {"inline_keyboard": [reason_row, nav_row]}
             if msg_id and ok:
                 self.edit_message_text(chat_id, msg_id, result_text, reply_markup=next_kb)
             else:
-                self.send_message_sync(result_text, chat_id=chat_id, force=True)
+                self.send_message_sync(result_text, chat_id=chat_id, reply_markup=next_kb, force=True)
             return {"ok": True, "action": "reject", "rejected": ok}
+
+        # Registrar motivo rápido de descarte para aprendizado few-shot do Gemini (Card 14.3)
+        if data.startswith("reject_reason:"):
+            parts_rr = data.split(":", 2)
+            if len(parts_rr) >= 3 and parts_rr[1].isdigit():
+                prop_id = int(parts_rr[1])
+                reason_key = parts_rr[2].strip().lower()
+                reason_label = self.REJECT_REASON_OPTIONS.get(reason_key, reason_key.replace("_", " ").capitalize())
+                ok, msg = db.update_proposal_rejection_reason(prop_id, reason_label)
+                if cq_id:
+                    self.answer_callback_query(cq_id, f"Motivo salvo p/ IA: {reason_label}" if ok else msg)
+                rem = len(db.get_pending_proposals())
+                result_text = (
+                    f"🗑️ <b>Proposta #{prop_id} descartada</b>\n"
+                    f"🧠 <b>Motivo salvo para aprendizado IA:</b> {_esc(reason_label)}"
+                )
+                next_kb = {
+                    "inline_keyboard": [[
+                        {"text": f"📋 Próxima da Fila ({rem})", "callback_data": "fila:0"},
+                        {"text": "🏠 Menu", "callback_data": "cmd:menu"},
+                    ]]
+                } if rem > 0 else self.main_menu_keyboard()
+                if msg_id and ok:
+                    self.edit_message_text(chat_id, msg_id, result_text, reply_markup=next_kb)
+                else:
+                    self.send_message_sync(result_text, chat_id=chat_id, reply_markup=next_kb, force=True)
+                return {"ok": ok, "action": "reject_reason", "proposal_id": prop_id, "reason": reason_label}
+            return {"ok": False, "action": "reject_reason"}
 
         # Refinar proposta com Gemini direto no Telegram
         if data.startswith("regen:"):
@@ -1714,6 +1786,7 @@ class TelegramNotifier:
                 project_url=proj_obj.url,
                 used_gemini=regen.used_gemini,
                 page_label=f"{fila_idx + 1}/{len(pending)}" if (fila_idx is not None and len(pending) > 1) else "",
+                client_quality=pinfo.get("client_quality") or proj_obj.client.quality_badge,
             )
             kb = self.proposal_keyboard(prop_id, proj_obj.url, fila_index=fila_idx, fila_total=len(pending))
             if msg_id:
@@ -1745,6 +1818,11 @@ class TelegramNotifier:
                             "description": proj_obj.description,
                             "skills_required": proj_obj.skills_required,
                             "proposals_count": proj_obj.proposals_count,
+                            "client_last_seen": extra_details.get("client_last_seen", "") or (proj_obj.client.last_seen or ""),
+                            "client_projects_published": proj_obj.client.projects_published,
+                            "client_projects_awarded": proj_obj.client.projects_awarded,
+                            "client_rating": proj_obj.client.rating,
+                            "client_reviews_count": proj_obj.client.reviews_count,
                             "enriched": True,
                         })
                 except Exception:
@@ -1815,6 +1893,11 @@ class TelegramNotifier:
                                 "proposals_count": proj_obj.proposals_count,
                                 "budget_min": proj_obj.budget_min,
                                 "budget_max": proj_obj.budget_max,
+                                "client_last_seen": extra_details.get("client_last_seen", "") or (proj_obj.client.last_seen or ""),
+                                "client_projects_published": proj_obj.client.projects_published,
+                                "client_projects_awarded": proj_obj.client.projects_awarded,
+                                "client_rating": proj_obj.client.rating,
+                                "client_reviews_count": proj_obj.client.reviews_count,
                                 "enriched": True,
                             })
                     except Exception:
@@ -1850,6 +1933,7 @@ class TelegramNotifier:
                 score=float(pinfo.get("score") or 0.0),
                 project_url=proj_obj.url,
                 used_gemini=used_gem,
+                client_quality=proj_obj.client.quality_badge,
             )
             kb = self.proposal_keyboard(prop_id, proj_obj.url)
             if msg_id:
@@ -1890,6 +1974,7 @@ class TelegramNotifier:
                     score=float(pinfo.get("score") or 0.0),
                     project_url=pinfo.get("url") or "",
                     page_label=f"{fila_idx + 1}/{len(pending)}" if (fila_idx is not None and len(pending) > 1) else "",
+                    client_quality=pinfo.get("client_quality"),
                 )
                 self.edit_message_text(
                     chat_id,

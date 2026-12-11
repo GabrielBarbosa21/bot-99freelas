@@ -114,10 +114,10 @@ Este roadmap define as 4 fases de implementação do projeto. Cada item correspo
 ---
 
 ### 📌 Fase 14: Qualidade do Cliente, Chat Contextual, Aprendizado IA & Observabilidade VPS
-- [ ] **Card 14.1**: Qualidade do Cliente no Score (histórico de contratação, projetos pagos e último acesso).
-- [ ] **Card 14.2**: Chat IA com Contexto Completo (briefing + proposta enviada + botões rápidos `📋 Mini-Escopo` e `🛡️ Orçar Extra` no Telegram).
-- [ ] **Card 14.3**: Aprendizado Contínuo com Aprovações e Descartes Reais (few-shot no Gemini).
-- [x] **Card 14.4**: Observabilidade da VPS & Chat ao Vivo no `/status` do Telegram (RAM, disco, tamanho do DB, último ping do chat e CloudSync) + higiene do `.env` Docker.
+- [x] **Card 14.1 (#54)**: Qualidade do Cliente no Score (extração de projetos publicados/pagos/nota/último acesso, bônus/penalização no `ProjectFilter`, persistência no banco e selo de qualidade no Feed Web, Modal, Fila e alertas do Telegram).
+- [x] **Card 14.2 (#55)**: Chat IA com Contexto Completo (injeção do briefing completo + proposta/valor/prazo enviados em `_generate_smart_reply()` e `gemini_service.answer_client_message()` + botões rápidos `📋 Mini-Escopo` e `🛡️ Orçar Extra` no alerta de nova mensagem no Telegram).
+- [x] **Card 14.3 (#56)**: Aprendizado Contínuo com Aprovações e Descartes Reais (coleta automática dos últimos 5 aprovados/enviados e 5 descartados manualmente em `db.get_learning_examples()`, injeção few-shot em `gemini_service.evaluate_project()` e botões rápidos de motivo ao descartar no Telegram).
+- [x] **Card 14.4 (#57)**: Observabilidade da VPS & Chat ao Vivo no `/status` do Telegram (RAM, disco, tamanho do DB, último ping do chat e CloudSync) + higiene do `.env` Docker.
 
 ---
 

@@ -197,6 +197,7 @@ class FreelasParser:
             "client_projects_published": None,
             "client_projects_awarded": None,
             "client_rating": None,
+            "client_reviews_count": None,
             "published_at": None,
             "is_exclusive": False,
         }
@@ -299,21 +300,58 @@ class FreelasParser:
                 m_num = re.search(r"(\d+)", td)
                 if m_num:
                     details["client_projects_published"] = int(m_num.group(1))
-            elif "projetos conclu" in th or "contratad" in th:
+            elif "projetos conclu" in th or "contratad" in th or "projetos pagos" in th or th == "pagos":
                 m_num = re.search(r"(\d+)", td)
                 if m_num:
                     details["client_projects_awarded"] = int(m_num.group(1))
+            elif "última visualização" in th or "ultima visualizacao" in th or "último acesso" in th or "ultimo acesso" in th:
+                if td and not details.get("client_last_seen"):
+                    details["client_last_seen"] = td
 
-        # 4. Última visualização do cliente no projeto
-        last_seen_m = re.search(r"Última visualização:\s*</b>\s*([^<\n]+)", html_content, re.I)
-        if last_seen_m:
-            details["client_last_seen"] = unescape(last_seen_m.group(1)).strip()
+        # Fallbacks fora de tabela para indicadores de qualidade do cliente (Card 14.1)
+        if details["client_projects_published"] is None:
+            pub_cnt_m = re.search(r"Projetos\s+publicados\s*:?\s*</(?:b|strong|span|dt|label)>\s*(\d+)", html_content, re.I)
+            if not pub_cnt_m:
+                pub_cnt_m = re.search(r"Projetos\s+publicados\s*:?\s*(\d+)", unescape(re.sub(r"<[^>]+>", " ", html_content)), re.I)
+            if pub_cnt_m:
+                details["client_projects_published"] = int(pub_cnt_m.group(1))
 
-        # 5. Nota do cliente (se presente)
+        if details["client_projects_awarded"] is None:
+            awd_cnt_m = re.search(
+                r"Projetos\s+(?:pagos|conclu[íi]dos|contratados)\s*:?\s*</(?:b|strong|span|dt|label)>\s*(\d+)",
+                html_content,
+                re.I,
+            )
+            if not awd_cnt_m:
+                awd_cnt_m = re.search(
+                    r"Projetos\s+(?:pagos|conclu[íi]dos|contratados)\s*:?\s*(\d+)",
+                    unescape(re.sub(r"<[^>]+>", " ", html_content)),
+                    re.I,
+                )
+            if awd_cnt_m:
+                details["client_projects_awarded"] = int(awd_cnt_m.group(1))
+
+        # 4. Última visualização / último acesso do cliente no projeto
+        if not details.get("client_last_seen"):
+            last_seen_m = re.search(
+                r"(?:Última visualização|Último acesso)\s*:?\s*</(?:b|strong|span)>\s*([^<\n]+)",
+                html_content,
+                re.I,
+            )
+            if last_seen_m:
+                details["client_last_seen"] = unescape(last_seen_m.group(1)).strip()
+
+        # 5. Nota e avaliações do cliente (se presentes)
         rating_m = re.search(r'data-score=["\']([\d\.]+)["\']', html_content)
         if rating_m:
             try:
                 details["client_rating"] = float(rating_m.group(1))
+            except ValueError:
+                pass
+        rev_m = re.search(r"\((\d+)\s+avaliaç", html_content, re.I)
+        if rev_m:
+            try:
+                details["client_reviews_count"] = int(rev_m.group(1))
             except ValueError:
                 pass
 
@@ -363,6 +401,8 @@ class FreelasParser:
                 client_updates["projects_awarded"] = details["client_projects_awarded"]
             if details.get("client_rating") is not None:
                 client_updates["rating"] = details["client_rating"]
+            if details.get("client_reviews_count") is not None:
+                client_updates["reviews_count"] = details["client_reviews_count"]
             if details.get("client_last_seen"):
                 client_updates["last_seen"] = details["client_last_seen"]
             if client_updates:
@@ -422,6 +462,7 @@ class FreelasParser:
                 projects_published=int(details.get("client_projects_published") or 0),
                 projects_awarded=int(details.get("client_projects_awarded") or 0),
                 rating=details.get("client_rating"),
+                reviews_count=int(details.get("client_reviews_count") or 0),
                 last_seen=details.get("client_last_seen"),
             ),
         )

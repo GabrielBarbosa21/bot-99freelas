@@ -148,44 +148,158 @@ class ChatMonitor:
             "messages": messages,
         }
 
+    def _get_full_context_for_conv(
+        self,
+        conv_id: str,
+        project_title: str = "",
+        sender_name: str = "",
+        chat_url: str = "",
+        project_id: str = "",
+    ) -> Tuple[Project, Dict[str, Any]]:
+        """Recupera briefing completo do projeto e a proposta/valor/prazo enviados para o Chat IA (Card 14.2)."""
+        cid = str(conv_id or "").strip()
+        pid_hint = str(project_id or "").strip()
+        conv_meta = dict(db._data.get("chat_conversations", {}).get(cid) or {})
+        effective_title = (project_title or conv_meta.get("project_title") or "").strip()
+        title_low = effective_title.lower()
+
+        projects_map = db._data.get("projects", {})
+        proposals_list = db._data.get("proposals", [])
+        tracked_map = db._data.get("tracked_my_proposals", {})
+
+        matched_proj_id = ""
+        matched_proj_dict: Optional[Dict[str, Any]] = None
+        matched_prop: Optional[Dict[str, Any]] = None
+        tracked_item: Optional[Dict[str, Any]] = None
+
+        # 1. Busca em tracked_my_proposals (possui conversation_id exato e offer_value real do 99Freelas)
+        for t_pid, t_item in tracked_map.items():
+            if cid and str(t_item.get("conversation_id") or "") == cid:
+                tracked_item = t_item
+                matched_proj_id = str(t_item.get("project_id") or t_pid)
+                break
+            if title_low and (t_item.get("project_title") or "").strip().lower() == title_low:
+                tracked_item = t_item
+                matched_proj_id = str(t_item.get("project_id") or t_pid)
+
+        # 2. Localiza o projeto completo no banco (por ID direto, por tracked_item ou por título)
+        for cand_pid in (pid_hint, matched_proj_id):
+            if cand_pid and cand_pid in projects_map:
+                matched_proj_id = cand_pid
+                matched_proj_dict = projects_map[cand_pid]
+                break
+
+        if matched_proj_dict is None and title_low:
+            for pid_k, pinfo in projects_map.items():
+                if (pinfo.get("title") or "").strip().lower() == title_low:
+                    matched_proj_id = str(pid_k)
+                    matched_proj_dict = pinfo
+                    break
+
+        # 3. Localiza a proposta enviada/salva (prioriza status enviado/aceito)
+        for p in reversed(proposals_list):
+            p_pid = str(p.get("project_id") or "")
+            p_proj = projects_map.get(p_pid, {})
+            same_pid = bool(matched_proj_id and p_pid == matched_proj_id)
+            same_title = bool(title_low and (p_proj.get("title") or "").strip().lower() == title_low)
+            if same_pid or same_title:
+                if matched_prop is None or p.get("status") in ("sent", "accepted", "completed"):
+                    matched_prop = p
+                    if matched_proj_dict is None and p_proj:
+                        matched_proj_id = p_pid
+                        matched_proj_dict = p_proj
+                    if p.get("status") in ("sent", "accepted", "completed"):
+                        break
+
+        # 4. Constrói Project completo com o briefing real ou fallback seguro
+        if matched_proj_dict:
+            proj_obj = db.build_project_from_dict(matched_proj_dict, project_id=matched_proj_id or cid or "chat")
+            if sender_name and (not proj_obj.client.name or proj_obj.client.name == "Cliente"):
+                proj_obj = proj_obj.model_copy(
+                    update={"client": proj_obj.client.model_copy(update={"name": sender_name})}
+                )
+        else:
+            proj_obj = Project(
+                id=matched_proj_id or pid_hint or cid or "chat",
+                url=chat_url or conv_meta.get("chat_url") or "https://www.99freelas.com.br/messages",
+                title=effective_title or "Projeto 99Freelas",
+                description=effective_title or "Conversa ativa no 99Freelas",
+                category="Desenvolvimento",
+                client=ClientProfile(name=sender_name or conv_meta.get("sender_name") or "Cliente"),
+            )
+
+        # 5. Consolida contexto estruturado da proposta enviada
+        offer_price: Optional[float] = None
+        delivery_days: Optional[int] = None
+        proposal_text = ""
+        pricing_strategy = ""
+        if matched_prop:
+            offer_price = float(matched_prop.get("price") or 0) or None
+            delivery_days = int(matched_prop.get("delivery_days") or 0) or None
+            proposal_text = str(matched_prop.get("proposal_text") or "").strip()
+            pricing_strategy = str(matched_prop.get("pricing_strategy") or "").strip()
+        if tracked_item and tracked_item.get("offer_value"):
+            try:
+                tracked_val = float(tracked_item.get("offer_value") or 0)
+                if tracked_val > 0 and offer_price is None:
+                    offer_price = tracked_val
+            except (TypeError, ValueError):
+                pass
+
+        proposal_ctx: Dict[str, Any] = {
+            "proposal_text": proposal_text,
+            "price": offer_price,
+            "delivery_days": delivery_days,
+            "pricing_strategy": pricing_strategy,
+            "status": (matched_prop or {}).get("status") or (tracked_item or {}).get("status_label") or "",
+            "has_briefing": bool(matched_proj_dict and (matched_proj_dict.get("description") or "").strip()),
+        }
+        return proj_obj, proposal_ctx
+
     def _generate_smart_reply(
         self,
         message: ChatMessage,
         history: Optional[List[ChatMessage]] = None,
         style_hint: str = "",
     ) -> Tuple[str, bool]:
-        """Gera resposta consultiva usando Gemini AI com fallback seguro para o ChatResponder (sem chamada dupla)."""
+        """Gera resposta consultiva usando Gemini AI com briefing completo + proposta enviada (Card 14.2 & 16.4)."""
         from bot_99freelas.proposals.generator import strip_markdown_for_99freelas
 
         analysis = self.classifier.classify(message.text)
+        cid = str(message.conversation_id or message.project_id or "")
+        proj_obj, proposal_ctx = self._get_full_context_for_conv(
+            conv_id=cid,
+            project_title=message.project_title or "",
+            sender_name=message.sender_name or "",
+            chat_url=message.chat_url or "",
+            project_id=message.project_id or "",
+        )
         try:
             from bot_99freelas.intelligence.gemini import gemini_service
             if gemini_service.is_configured():
-                proj_obj = Project(
-                    id=message.project_id or message.conversation_id or "chat",
-                    url=message.chat_url or "https://www.99freelas.com.br/messages",
-                    title=message.project_title or "Projeto 99Freelas",
-                    description=message.project_title or "Conversa ativa no 99Freelas",
-                    category="Desenvolvimento",
-                    client=ClientProfile(name=message.sender_name or "Cliente"),
-                )
                 msg_for_ai = message
                 if style_hint:
                     msg_for_ai = message.model_copy(update={"text": f"{message.text}\n[Instrução de estilo: {style_hint}]"})
-                ai_reply = gemini_service.answer_client_message(msg_for_ai, project=proj_obj, history=history)
+                ai_reply = gemini_service.answer_client_message(
+                    msg_for_ai,
+                    project=proj_obj,
+                    history=history,
+                    proposal_context=proposal_ctx if any(proposal_ctx.get(k) for k in ("proposal_text", "price", "delivery_days")) else None,
+                )
                 if ai_reply and len(ai_reply.strip()) >= 15:
                     return strip_markdown_for_99freelas(ai_reply.strip()), True
         except Exception as e:
             logger.debug(f"Fallback para responder heurístico no chat: {e}")
 
         # Busca preço real da proposta associada à conversa para não citar R$ 280 fixo no fallback (Card 16.4)
-        cid = str(message.conversation_id or message.project_id or "")
-        conv_meta = dict(db._data.get("chat_conversations", {}).get(cid) or {})
-        if not conv_meta.get("project_title") and message.project_title:
-            conv_meta["project_title"] = message.project_title
-        if not conv_meta.get("conversation_id") and cid:
-            conv_meta["conversation_id"] = cid
-        real_price, _ = self._find_proposal_meta_for_conv(conv_meta)
+        real_price = proposal_ctx.get("price")
+        if not real_price:
+            conv_meta = dict(db._data.get("chat_conversations", {}).get(cid) or {})
+            if not conv_meta.get("project_title") and message.project_title:
+                conv_meta["project_title"] = message.project_title
+            if not conv_meta.get("conversation_id") and cid:
+                conv_meta["conversation_id"] = cid
+            real_price, _ = self._find_proposal_meta_for_conv(conv_meta)
         fallback_price = float(real_price) if (real_price and real_price > 0) else 280.0
         return self.responder.generate_reply(
             analysis,
@@ -354,7 +468,11 @@ class ChatMonitor:
                 [
                     {"text": "📤 Enviar Resposta IA", "callback_data": f"chat_send:{conv_id}"},
                     {"text": "✨ Reescrever", "callback_data": f"chat_regen:{conv_id}"},
-                ]
+                ],
+                [
+                    {"text": "📋 Mini-Escopo", "callback_data": f"chat_close:{conv_id}:mini_scope:0"},
+                    {"text": "🛡️ Orçar Extra", "callback_data": f"chat_close:{conv_id}:extra_scope:0"},
+                ],
             ]
             nav_row: List[Dict[str, Any]] = []
             if chat_url:
@@ -773,8 +891,19 @@ class ChatMonitor:
         first_name = sender.split()[0] if sender and sender != "Cliente" else ""
         greet = f"Oi {first_name}!" if first_name else "Perfeito!"
         proj_title = conv.get("project_title") or "Projeto 99Freelas"
-        price_val, days_val = self._find_proposal_meta_for_conv(conv)
+        proj_obj, proposal_ctx = self._get_full_context_for_conv(
+            conv_id=cid,
+            project_title=proj_title,
+            sender_name=sender,
+            chat_url=conv.get("chat_url") or "",
+        )
+        price_val = proposal_ctx.get("price")
+        days_val = proposal_ctx.get("delivery_days")
+        if price_val is None and days_val is None:
+            price_val, days_val = self._find_proposal_meta_for_conv(conv)
         snippet = conv.get("last_text") or ""
+        if proposal_ctx.get("has_briefing") and proj_obj.description:
+            snippet = f"Briefing do projeto: {proj_obj.description[:600]}\nÚltima msg no chat: {snippet}"
 
         used_gemini = False
         reply = ""
